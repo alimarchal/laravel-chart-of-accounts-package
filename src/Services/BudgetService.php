@@ -9,6 +9,7 @@ use Alimarchal\LaravelChartOfAccounts\Models\BudgetLine;
 use Alimarchal\LaravelChartOfAccounts\Models\ChartOfAccount;
 use Alimarchal\LaravelChartOfAccounts\Models\JournalEntry;
 use Alimarchal\LaravelChartOfAccounts\Support\CompanyRule;
+use Alimarchal\LaravelChartOfAccounts\Support\CurrentBranch;
 use Alimarchal\LaravelChartOfAccounts\Support\CurrentCompany;
 use Alimarchal\LaravelChartOfAccounts\Support\Money;
 use Illuminate\Support\Carbon;
@@ -318,7 +319,7 @@ class BudgetService
             $plan[$line->chart_of_account_id][Carbon::parse($line->month_start)->format('Y-m')] = ($plan[$line->chart_of_account_id][Carbon::parse($line->month_start)->format('Y-m')] ?? 0) + Money::toCents($line->amount);
         }
 
-        $actual = $this->actuals($from->toDateString(), $to->toDateString(), $costCenter ? (int) $costCenter : null);
+        $actual = $this->actuals($from->toDateString(), $to->toDateString(), $costCenter ? (int) $costCenter : null, inBranch: true);
         $accountIds = array_values(array_unique([...array_keys($plan), ...array_keys($actual)]));
         $accounts = ChartOfAccount::query()->with('accountType:id,code')->whereIn('id', $accountIds)->orderBy('account_code')->get();
         $warn = (float) config('accounting.budgets.warn_percent', 90);
@@ -440,7 +441,10 @@ class BudgetService
      * @param  list<int>|null  $accountIds
      * @return array<int, array<string, int>>
      */
-    private function actuals(string $from, string $to, ?int $costCenter = null, ?array $accountIds = null, ?int $exceptEntry = null): array
+    /**
+     * @param  bool  $inBranch  limit to the working branch / the user's branches (reports and alerts); the posting-time budget control stays company-wide
+     */
+    private function actuals(string $from, string $to, ?int $costCenter = null, ?array $accountIds = null, ?int $exceptEntry = null, bool $inBranch = false): array
     {
         $month = match (DB::connection()->getDriverName()) {
             'sqlite' => "strftime('%Y-%m', entry.entry_date)",
@@ -459,6 +463,7 @@ class BudgetService
             ->when($costCenter, fn ($query) => $query->where('line.cost_center_id', $costCenter))
             ->when($accountIds !== null, fn ($query) => $query->whereIn('line.chart_of_account_id', $accountIds))
             ->when($exceptEntry, fn ($query) => $query->where('entry.id', '<>', $exceptEntry))
+            ->when($inBranch && CurrentBranch::reportIds() !== null, fn ($query) => $query->whereIn('entry.branch_id', CurrentBranch::reportIds()))
             ->groupBy('line.chart_of_account_id', 'type.code')->groupByRaw($month)
             ->selectRaw("line.chart_of_account_id as account_id, type.code as type, {$month} as month, COALESCE(SUM(line.base_debit), 0) as debit, COALESCE(SUM(line.base_credit), 0) as credit")
             ->get();
