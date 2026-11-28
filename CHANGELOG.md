@@ -10,6 +10,11 @@ All notable changes to `laravel-chart-of-accounts` will be documented in this fi
 - A reversed or voided taxed entry is taken back out of the tax report and the tax return (#220).
 - Fixed-asset register: the opening accumulated depreciation of a migrated asset is included, and a month's depreciation counts from its month end (#221).
 - Companies: an administrator who is not a super-admin can give access only to users of their own companies, or to users who have no company yet.
+- Branch comparison and the consolidated income statement classify revenue and expenses by account type, so contra accounts (sales returns, purchase returns) no longer inflate both (#223).
+- Manual bank reconciliation accepts only posted lines of the bank account dated on or before the statement date, and not on a completed reconciliation (#228).
+- Reversals: the generic reverse refuses year-end closing entries and entries owned by a module (void or reopen instead); reopening a year with a foreign-currency income/expense account works; a reversal is numbered even if its voucher type was deactivated (#229).
+- A taxed entry cannot be posted inside a filed tax return's period (#226).
+- A party's receivable/payable account cannot change once it has documents or payments, and an account's currency cannot change once it has journal lines (#227).
 
 ## [3.0.0] - 2026-11-09
 
