@@ -33,13 +33,14 @@ class IncomeStatementReport
             ->where('entry.is_closing_entry', false)
             ->where('entry.entry_date', '>=', $from)
             ->where('entry.entry_date', '<', Carbon::parse($to)->addDay()->toDateString())
-            ->groupBy('coa.id', 'coa.account_code', 'coa.account_name', 'type.name', 'type.report_group', 'coa.normal_balance')
+            ->groupBy('coa.id', 'coa.account_code', 'coa.account_name', 'type.name', 'type.report_group', 'type.code', 'coa.normal_balance')
             ->selectRaw("
                 coa.id as account_id,
                 coa.account_code,
                 coa.account_name,
                 type.name as account_type,
                 type.report_group,
+                type.code as type_code,
                 coa.normal_balance,
                 COALESCE(SUM(line.base_debit), 0) as total_debits,
                 COALESCE(SUM(line.base_credit), 0) as total_credits,
