@@ -2,6 +2,7 @@
 
 namespace Alimarchal\LaravelChartOfAccounts\Services;
 
+use Alimarchal\LaravelChartOfAccounts\Exceptions\AccountingException;
 use Alimarchal\LaravelChartOfAccounts\Models\BankAccount;
 use Alimarchal\LaravelChartOfAccounts\Models\BankStatement;
 use Alimarchal\LaravelChartOfAccounts\Models\JournalEntryLine;
@@ -46,6 +47,23 @@ class BankReconciliationMatcher
     public function reconcile(Reconciliation $reconciliation, array $lineIds): Reconciliation
     {
         return DB::transaction(function () use ($reconciliation, $lineIds): Reconciliation {
+            if ($reconciliation->status === 'completed') {
+                throw new AccountingException('A completed reconciliation cannot take more lines.');
+            }
+
+            $lineIds = array_values(array_unique(array_map('intval', $lineIds)));
+            $accountId = BankAccount::query()->whereKey($reconciliation->bank_account_id)->value('chart_of_account_id');
+
+            $eligible = JournalEntryLine::query()
+                ->whereIn('id', $lineIds)
+                ->where('chart_of_account_id', $accountId)
+                ->whereHas('journalEntry', fn ($query) => $query->where('status', 'posted')->whereDate('entry_date', '<=', $reconciliation->statement_date))
+                ->count();
+
+            if ($accountId === null || $eligible !== count($lineIds)) {
+                throw new AccountingException('Only posted lines of the bank account, dated on or before the statement date, can be reconciled.');
+            }
+
             JournalEntryLine::query()
                 ->whereIn('id', $lineIds)
                 ->where('reconciliation_status', '!=', 'reconciled')
