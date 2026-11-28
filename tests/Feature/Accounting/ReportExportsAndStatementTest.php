@@ -164,6 +164,7 @@ it('paginates the cash flow while totals cover the whole period', function (): v
         journal(['1101' => 100, '4101' => -100], ($this->day)($i));
     }
     journal(['5104' => 30, '1101' => -30], ($this->day)(6));
+    journal(['1108' => 200, '1101' => -200], ($this->day)(7));
 
     $this->getJson('/api/v1/accounting/reports/cash-flow?per_page=2')
         ->assertOk()

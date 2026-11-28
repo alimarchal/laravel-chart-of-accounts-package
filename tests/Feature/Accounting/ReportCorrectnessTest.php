@@ -50,6 +50,26 @@ it('excludes draft and void entries from ledgers, statements and cash flow', fun
         ->and(app(CashFlowReport::class)->rows()->sum('cash_in'))->toEqual(100);
 });
 
+it('nets opposing cash and bank lines within each cash flow journal', function (): void {
+    journal(['1108' => 150, '1101' => -150], reference: 'TRANSFER');
+    journal(['1108' => 100, '5104' => 2.37, '1101' => -102.37], reference: 'TRANSFER-FEE');
+    journal(['1108' => 75, '1109' => 50, '1101' => -100, '4101' => -25], reference: 'TRANSFER-RECEIPT');
+    journal(['1101' => 40, '4101' => -40], reference: 'RECEIPT');
+    journal(['5104' => 40, '1101' => -40], reference: 'PAYMENT');
+
+    $report = app(CashFlowReport::class);
+    $rows = $report->rows();
+    $byReference = $rows->keyBy('reference');
+
+    expect($rows)->toHaveCount(4)
+        ->and($byReference->has('TRANSFER'))->toBeFalse()
+        ->and($byReference['TRANSFER-FEE']->cash_out)->toEqual(2.37)
+        ->and($byReference['TRANSFER-RECEIPT']->cash_in)->toEqual(25)
+        ->and($byReference['RECEIPT']->cash_in)->toEqual(40)
+        ->and($byReference['PAYMENT']->cash_out)->toEqual(40)
+        ->and($report->totals())->toBe(['cash_in' => '65.00', 'cash_out' => '42.37', 'net_cash_flow' => '22.63']);
+});
+
 it('ages receivables into non-overlapping buckets that sum to the balance', function (): void {
     $asOf = now()->toDateString();
     foreach ([0, 10, 45, 75, 120, 200] as $days) {
