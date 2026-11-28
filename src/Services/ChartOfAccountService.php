@@ -281,7 +281,7 @@ class ChartOfAccountService
         $hasLines = $account->journalEntryLines()->exists();
 
         if ($hasLines) {
-            foreach (['account_code' => 'code', 'account_type_id' => 'account type', 'normal_balance' => 'normal balance'] as $field => $label) {
+            foreach (['account_code' => 'code', 'account_type_id' => 'account type', 'normal_balance' => 'normal balance', 'currency_id' => 'currency'] as $field => $label) {
                 if (array_key_exists($field, $data) && (string) $data[$field] !== (string) $account->{$field}) {
                     throw new AccountingException("The {$label} of an account with journal entries cannot be changed.");
                 }

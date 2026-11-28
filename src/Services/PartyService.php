@@ -66,6 +66,15 @@ class PartyService
             throw new AccountingException('The party has documents of the kind its new type would not allow.');
         }
 
+        // Old documents stay on the old control account while new ones go to the new one, and the sub-ledger reconciliation (which looks only at the current account) would show a difference.
+        if ($party->documents()->exists() || $party->payments()->exists()) {
+            foreach (['receivable_account_id', 'payable_account_id'] as $field) {
+                if (isset($data[$field]) && (int) $data[$field] !== (int) $party->getAttribute($field)) {
+                    throw new AccountingException('The receivable and payable accounts of a party cannot change once it has documents or payments.');
+                }
+            }
+        }
+
         $before = ['code' => $party->code, 'name' => $party->name, 'type' => $party->type, 'is_active' => $party->is_active];
         $party->fill($this->attributes($data))->save();
         AccountingAuditLog::record($party, 'PARTY_UPDATED', $before, ['code' => $party->code, 'name' => $party->name, 'type' => $party->type, 'is_active' => $party->is_active]);
