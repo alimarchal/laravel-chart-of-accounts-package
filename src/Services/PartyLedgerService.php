@@ -7,6 +7,7 @@ use Alimarchal\LaravelChartOfAccounts\Models\Party;
 use Alimarchal\LaravelChartOfAccounts\Models\PartyAllocation;
 use Alimarchal\LaravelChartOfAccounts\Models\PartyDocument;
 use Alimarchal\LaravelChartOfAccounts\Models\PartyPayment;
+use Alimarchal\LaravelChartOfAccounts\Support\CurrentBranch;
 use Alimarchal\LaravelChartOfAccounts\Support\CurrentCompany;
 use Alimarchal\LaravelChartOfAccounts\Support\Money;
 use Illuminate\Support\Carbon;
@@ -180,11 +181,23 @@ class PartyLedgerService
         // Three queries for every party at once, grouped in memory: one query set per party made ageing take seconds for a
         // thousand customers.
         $company = CurrentCompany::currentId();
-        $documents = DB::table('accounting_party_documents')->where('company_id', $company)->whereIn('party_id', $ids)->whereIn('kind', [$kinds['raising'], $kinds['credit']])->where(fn ($live) => $this->live($live, $asOf))->whereDate('issue_date', '<=', $asOf)
+        $branches = CurrentBranch::reportIds();
+        $documents = DB::table('accounting_party_documents')->where('company_id', $company)->whereIn('party_id', $ids)->when($branches !== null, fn ($query) => $query->whereIn('branch_id', $branches))->whereIn('kind', [$kinds['raising'], $kinds['credit']])->where(fn ($live) => $this->live($live, $asOf))->whereDate('issue_date', '<=', $asOf)
             ->orderBy('due_date')->orderBy('id')->get(['id', 'party_id', 'kind', 'number', 'issue_date', 'due_date', 'reference', 'total'])->groupBy('party_id');
         $allocations = DB::table('accounting_party_allocations')->where('company_id', $company)->whereIn('party_id', $ids)->whereDate('allocated_on', '<=', $asOf)->get(['party_id', 'document_id', 'payment_id', 'credit_document_id', 'amount'])->groupBy('party_id');
-        $payments = DB::table('accounting_party_payments')->where('company_id', $company)->whereIn('party_id', $ids)->where('kind', $kinds['payment'])->where(fn ($live) => $this->live($live, $asOf))->whereDate('payment_date', '<=', $asOf)
+        $payments = DB::table('accounting_party_payments')->where('company_id', $company)->whereIn('party_id', $ids)->when($branches !== null, fn ($query) => $query->whereIn('branch_id', $branches))->where('kind', $kinds['payment'])->where(fn ($live) => $this->live($live, $asOf))->whereDate('payment_date', '<=', $asOf)
             ->orderBy('payment_date')->get(['id', 'party_id', 'kind', 'number', 'payment_date', 'amount'])->groupBy('party_id');
+
+        // Allocations carry no branch. Inside a branch, an allocation counts only when everything it ties together is in view, so the
+        // branch's sub-ledger agrees with the branch's general ledger; a payment of one branch applied to an invoice of another leaves
+        // the invoice open in its branch and the payment unapplied in its own (the company total is unchanged).
+        if ($branches !== null) {
+            $visibleDocuments = $documents->flatten(1)->pluck('id')->flip();
+            $visiblePayments = $payments->flatten(1)->pluck('id')->flip();
+            $allocations = $allocations->map(fn ($rows) => $rows->filter(fn ($row) => $visibleDocuments->has($row->document_id)
+                && ($row->payment_id === null || $visiblePayments->has($row->payment_id))
+                && ($row->credit_document_id === null || $visibleDocuments->has($row->credit_document_id))));
+        }
 
         foreach ($parties as $party) {
             $open = $this->compute($documents->get($party->id, []), $allocations->get($party->id, new Collection), $payments->get($party->id, []), $kinds, $asOf);

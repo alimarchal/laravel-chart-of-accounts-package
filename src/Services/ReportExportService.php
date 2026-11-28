@@ -3,9 +3,11 @@
 namespace Alimarchal\LaravelChartOfAccounts\Services;
 
 use Alimarchal\LaravelChartOfAccounts\Jobs\GenerateReportExport;
+use Alimarchal\LaravelChartOfAccounts\Models\Branch;
 use Alimarchal\LaravelChartOfAccounts\Models\Company;
 use Alimarchal\LaravelChartOfAccounts\Models\ReportExport;
 use Alimarchal\LaravelChartOfAccounts\Reports\ReportCatalog;
+use Alimarchal\LaravelChartOfAccounts\Support\CurrentBranch;
 use Alimarchal\LaravelChartOfAccounts\Support\CurrentCompany;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Query\Builder;
@@ -55,7 +57,8 @@ class ReportExportService
             'user_id' => $user->getAuthIdentifier(),
             'report' => $report,
             'format' => $format,
-            'filters' => array_filter($filters, fn ($value) => is_scalar($value) && $value !== ''),
+            // The working branch travels with the job: it runs without the request that chose it.
+            'filters' => [...array_filter($filters, fn ($value) => is_scalar($value) && $value !== ''), ...(CurrentBranch::selectedId() !== null ? ['_branch' => CurrentBranch::selectedId()] : [])],
             'status' => 'queued',
         ]);
 
@@ -91,7 +94,10 @@ class ReportExportService
 
         try {
             app(CurrentCompany::class)->runAs($company, function () use ($export, $user): void {
-                $definition = $this->catalog->resolve($export->report, (array) $export->filters);
+                $filters = (array) $export->filters;
+                CurrentBranch::set(isset($filters['_branch']) ? Branch::query()->find($filters['_branch']) : null);
+                unset($filters['_branch']);
+                $definition = $this->catalog->resolve($export->report, $filters);
 
                 if ($definition === null || ! $user->can($definition['permission'])) {
                     throw new \RuntimeException('You are no longer allowed to run this report.');
@@ -120,6 +126,7 @@ class ReportExportService
             $export->forceFill(['status' => 'failed', 'error' => mb_substr($exception->getMessage(), 0, 1000), 'finished_at' => now()])->save();
             report($exception);
         } finally {
+            CurrentBranch::flush();
             $previous ? Auth::setUser($previous) : Auth::forgetUser();
         }
     }

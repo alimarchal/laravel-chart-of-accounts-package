@@ -2,11 +2,13 @@
 
 use Alimarchal\LaravelChartOfAccounts\Database\Seeders\AccountingDatabaseSeeder;
 use Alimarchal\LaravelChartOfAccounts\Exceptions\AccountingException;
+use Alimarchal\LaravelChartOfAccounts\Jobs\GenerateReportExport;
 use Alimarchal\LaravelChartOfAccounts\Models\AccountingPeriod;
 use Alimarchal\LaravelChartOfAccounts\Models\Branch;
 use Alimarchal\LaravelChartOfAccounts\Models\Employee;
 use Alimarchal\LaravelChartOfAccounts\Models\JournalEntry;
 use Alimarchal\LaravelChartOfAccounts\Models\Party;
+use Alimarchal\LaravelChartOfAccounts\Models\ReportExport;
 use Alimarchal\LaravelChartOfAccounts\Models\Warehouse;
 use Alimarchal\LaravelChartOfAccounts\Reports\BalanceSheetReport;
 use Alimarchal\LaravelChartOfAccounts\Reports\BranchComparisonReport;
@@ -15,16 +17,20 @@ use Alimarchal\LaravelChartOfAccounts\Reports\GeneralLedgerReport;
 use Alimarchal\LaravelChartOfAccounts\Reports\IncomeStatementReport;
 use Alimarchal\LaravelChartOfAccounts\Reports\TrialBalanceReport;
 use Alimarchal\LaravelChartOfAccounts\Services\BranchService;
+use Alimarchal\LaravelChartOfAccounts\Services\BudgetService;
 use Alimarchal\LaravelChartOfAccounts\Services\CompanyService;
 use Alimarchal\LaravelChartOfAccounts\Services\JournalEntryService;
 use Alimarchal\LaravelChartOfAccounts\Services\PartyDocumentService;
+use Alimarchal\LaravelChartOfAccounts\Services\PartyLedgerService;
 use Alimarchal\LaravelChartOfAccounts\Services\PartyPaymentService;
 use Alimarchal\LaravelChartOfAccounts\Services\PartyService;
+use Alimarchal\LaravelChartOfAccounts\Services\ReportExportService;
 use Alimarchal\LaravelChartOfAccounts\Support\CurrentBranch;
 use Alimarchal\LaravelChartOfAccounts\Support\CurrentCompany;
 use Alimarchal\LaravelChartOfAccounts\Tests\Fixtures\User;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
 use Inertia\Testing\AssertableInertia;
 use Laravel\Sanctum\Sanctum;
 use Spatie\Permission\Models\Role;
@@ -413,4 +419,38 @@ it('counts a debit-normal income account (sales returns) as negative revenue, no
     $company = app(CurrentCompany::class)->get();
     $totals = app(ConsolidatedReport::class)->build('income-statement', collect([$company]))['totals']['group'];
     expect($totals['revenue'])->toEqual('800.00')->and($totals['expenses'])->toEqual('0.00')->and($totals['net_income'])->toEqual('800.00');
+});
+
+it('limits the sub-ledger ageing, the budget report and queued exports to the working branch', function (): void {
+    account('1103')->forceFill(['control_type' => 'receivables'])->save();
+    $start = AccountingPeriod::query()->orderBy('start_date')->firstOrFail()->start_date->copy()->startOfMonth();
+    $parties = app(PartyService::class);
+    $customer = $parties->create($parties->validate(['type' => 'customer', 'code' => 'C001', 'name' => 'Parent', 'payment_terms_days' => 30]));
+    $docs = app(PartyDocumentService::class);
+    $invoice = fn (int $amount) => $docs->post($docs->create($docs->validate(['party_id' => $customer->id, 'kind' => 'invoice', 'issue_date' => $start->toDateString(), 'lines' => [['chart_of_account_id' => account('4101')->id, 'quantity' => 1, 'unit_price' => $amount]]])));
+    ($this->at)($this->lahore, fn () => $invoice(500));
+    ($this->at)($this->karachi, fn () => $invoice(300));
+
+    // Sub-ledger ageing (and so the dashboard) follows the branch, like the ledger and the balance sheet.
+    $aged = fn (?Branch $branch) => ($this->at)($branch, fn () => app(PartyLedgerService::class)->aging('receivable', $start->copy()->addDays(10)->toDateString())['totals']['total']);
+    expect($aged($this->lahore))->toBe('500.00')->and($aged($this->karachi))->toBe('300.00')->and($aged(null))->toBe('800.00');
+
+    // Budget against actual.
+    ($this->at)($this->lahore, fn () => journal(['5102' => 70, '1101' => -70], $start->toDateString()));
+    ($this->at)($this->karachi, fn () => journal(['5102' => 20, '1101' => -20], $start->toDateString()));
+    $budgets = app(BudgetService::class);
+    $budget = $budgets->create($budgets->validate(['name' => 'Annual', 'start_date' => $start->toDateString(), 'end_date' => $start->copy()->addMonths(11)->toDateString(), 'lines' => [['chart_of_account_id' => account('5102')->id, 'annual' => '1200']]]));
+    $actual = fn (?Branch $branch) => ($this->at)($branch, fn () => collect($budgets->report($budget)['rows'])->firstWhere('account_code', '5102')['actual']);
+    expect((float) $actual($this->lahore))->toBe(70.0)->and((float) $actual($this->karachi))->toBe(20.0)->and((float) $actual(null))->toBe(90.0);
+
+    // A queued export is generated later, without the request: it must keep the branch it was asked in.
+    Queue::fake();
+    $export = ($this->at)($this->lahore, fn () => app(ReportExportService::class)->queue($this->admin, 'general-ledger', 'csv', []));
+    Queue::assertPushed(GenerateReportExport::class);
+    $all = ReportExport::query()->create(['user_id' => $this->admin->id, 'report' => 'general-ledger', 'format' => 'csv', 'status' => 'queued']);
+    app(ReportExportService::class)->generate($export->id);
+    app(ReportExportService::class)->generate($all->id);
+
+    expect($export->refresh()->status)->toBe('ready')->and($all->refresh()->status)->toBe('ready')
+        ->and($export->rows)->toBeLessThan($all->rows)->and($export->rows)->toBeGreaterThan(0);
 });
