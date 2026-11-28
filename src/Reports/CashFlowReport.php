@@ -11,7 +11,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Direct-method cash movements: posted lines on cash and bank accounts (including child accounts).
+ * Direct-method cash movements on posted cash and bank lines, net of internal transfers.
  */
 class CashFlowReport
 {
@@ -52,14 +52,30 @@ class CashFlowReport
             app(BankBookReport::class)->accountIds(),
         )));
 
-        return DB::table('vw_accounting_general_ledger')
+        $journal = 'PARTITION BY journal_entry_id';
+        $throughLine = "$journal ORDER BY line_no ROWS UNBOUNDED PRECEDING";
+
+        // Offset opposing cash movements in line order so any remainder stays on its account row.
+        $cashLines = DB::table('vw_accounting_general_ledger')
             ->whereIn('company_id', CurrentCompany::ids())
             ->when(CurrentBranch::reportIds() !== null, fn ($query) => $query->whereIn('branch_id', CurrentBranch::reportIds()))
             ->whereIn('account_id', $accountIds)
             ->where('status', 'posted')
             ->when($filters['date_from'] ?? null, fn ($query, string $date) => $query->where('entry_date', '>=', $date))
             ->when($filters['date_to'] ?? null, fn ($query, string $date) => $query->where('entry_date', '<', Carbon::parse($date)->addDay()->toDateString()))
-            ->selectRaw('entry_date, reference, account_code, account_name, journal_description, base_debit as cash_in, base_credit as cash_out, base_debit - base_credit as net_cash_flow')
+            ->select('entry_date', 'reference', 'account_code', 'account_name', 'journal_description', 'journal_entry_id', 'line_no', 'base_debit', 'base_credit')
+            ->selectRaw("ROUND(SUM(base_debit) OVER ($throughLine) - SUM(base_credit) OVER ($journal), 2) as remaining_debit")
+            ->selectRaw("ROUND(SUM(base_credit) OVER ($throughLine) - SUM(base_debit) OVER ($journal), 2) as remaining_credit");
+
+        $movements = DB::query()->fromSub($cashLines, 'cash_lines')
+            ->select('entry_date', 'reference', 'account_code', 'account_name', 'journal_description', 'journal_entry_id', 'line_no')
+            ->selectRaw('CASE WHEN remaining_debit <= 0 THEN 0 WHEN remaining_debit < base_debit THEN remaining_debit ELSE base_debit END as cash_in')
+            ->selectRaw('CASE WHEN remaining_credit <= 0 THEN 0 WHEN remaining_credit < base_credit THEN remaining_credit ELSE base_credit END as cash_out');
+
+        return DB::query()->fromSub($movements, 'cash_movements')
+            ->select('entry_date', 'reference', 'account_code', 'account_name', 'journal_description', 'cash_in', 'cash_out')
+            ->selectRaw('ROUND(cash_in - cash_out, 2) as net_cash_flow')
+            ->where(fn (Builder $query) => $query->where('cash_in', '>', 0)->orWhere('cash_out', '>', 0))
             ->orderBy('entry_date')
             ->orderBy('journal_entry_id')
             ->orderBy('line_no');
