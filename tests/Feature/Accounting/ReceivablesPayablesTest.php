@@ -206,8 +206,9 @@ it('voids documents and payments only when nothing depends on them', function ()
     ($this->docs)()->void($invoice);
     expect($invoice->refresh()->status)->toBe('void')->and($invoice->number)->not->toBeNull()
         ->and(fn () => ($this->docs)()->void($invoice))->toThrow(AccountingException::class, 'Only a posted');
-    // A voided document no longer counts anywhere.
-    expect(($this->ledger)()->aging('receivable', ($this->on)(20))['rows'])->toBe([]);
+    // A voided document no longer counts from the day it was voided; before that day it still stood (its reversal is dated then).
+    expect(($this->ledger)()->aging('receivable', now()->toDateString())['rows'])->toBe([])
+        ->and(($this->ledger)()->aging('receivable', ($this->on)(20))['rows'])->toHaveCount(1);
 });
 
 it('ages open invoices by days past due and keeps unapplied money apart', function (): void {
@@ -415,7 +416,7 @@ it('gives the aged receivables and payables reports the same buckets as the cust
         expect(number_format((float) $report->sum(fn ($row) => (float) $row->{$key}), 2, '.', ''))->toBe($aging['totals'][$bucket], $bucket);
     }
 
-    expect($aging['totals']['over_90'])->toBe('2000.00')->and($aging['totals']['not_due'])->toBe('1000.00')->and($aging['totals']['days_1_30'])->toBe('400.00')
+    expect($aging['totals']['over_90'])->toBe('2000.00')->and($aging['totals']['not_due'])->toBe('1000.00')->and($aging['totals']['days_1_30'])->toBe('5400.00')   // 400 + the 5000 invoice voided later (today), still standing on day 120
         ->and($report->pluck('account_name')->all())->toBe(['Acme Traders', 'Zed Stores']);
 
     // Payables follow the same rule.
