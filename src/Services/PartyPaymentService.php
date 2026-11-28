@@ -296,7 +296,7 @@ class PartyPaymentService
             }
 
             PartyAllocation::query()->where('payment_id', $payment->id)->delete();
-            $payment->forceFill(['status' => 'void'])->save();
+            $payment->forceFill(['status' => 'void', 'voided_on' => now()->toDateString()])->save();
             AccountingAuditLog::record($payment, 'PARTY_PAYMENT_VOIDED', null, ['number' => $payment->number]);
 
             return $payment->refresh();

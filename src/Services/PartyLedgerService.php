@@ -32,11 +32,22 @@ class PartyLedgerService
     {
         $asOf = Carbon::parse($asOf ?? now())->toDateString();
         $kinds = $this->kinds($side);
-        $documents = PartyDocument::query()->where('party_id', $party->id)->whereIn('kind', [$kinds['raising'], $kinds['credit']])->where('status', 'posted')->whereDate('issue_date', '<=', $asOf)->orderBy('due_date')->orderBy('id')->get();
+        $documents = PartyDocument::query()->where('party_id', $party->id)->whereIn('kind', [$kinds['raising'], $kinds['credit']])->where(fn ($live) => $this->live($live, $asOf))->whereDate('issue_date', '<=', $asOf)->orderBy('due_date')->orderBy('id')->get();
         $applied = PartyAllocation::query()->where('party_id', $party->id)->whereDate('allocated_on', '<=', $asOf)->get();
-        $payments = PartyPayment::query()->where('party_id', $party->id)->where('kind', $kinds['payment'])->where('status', 'posted')->whereDate('payment_date', '<=', $asOf)->orderBy('payment_date')->get();
+        $payments = PartyPayment::query()->where('party_id', $party->id)->where('kind', $kinds['payment'])->where(fn ($live) => $this->live($live, $asOf))->whereDate('payment_date', '<=', $asOf)->orderBy('payment_date')->get();
 
         return $this->compute($documents, $applied, $payments, $kinds, $asOf);
+    }
+
+    /**
+     * Documents and payments that stood as of a date: posted ones, and voided ones until the day they were voided (their reversal is
+     * dated then, so earlier as-of dates still agree with the general ledger).
+     *
+     * @param  \Illuminate\Database\Query\Builder|\Illuminate\Database\Eloquent\Builder<*>  $query
+     */
+    private function live(mixed $query, string $asOf): void
+    {
+        $query->where('status', 'posted')->orWhere(fn ($voided) => $voided->where('status', 'void')->whereDate('voided_on', '>', $asOf));
     }
 
     /** A date column as Y-m-d, whether it came from a model (Carbon) or a plain row (a string, with a time on some databases). */
@@ -123,11 +134,11 @@ class PartyLedgerService
         $payment = $side === 'receivable' ? 'receipt' : 'payment';
         $events = [];
 
-        foreach (PartyDocument::query()->where('party_id', $party->id)->whereIn('kind', [$raising, $credit])->where('status', 'posted')->whereDate('issue_date', '<=', $to)->get() as $document) {
+        foreach (PartyDocument::query()->where('party_id', $party->id)->whereIn('kind', [$raising, $credit])->where(fn ($live) => $this->live($live, $to))->whereDate('issue_date', '<=', $to)->get() as $document) {
             $events[] = ['date' => $document->issue_date->toDateString(), 'sort' => 0, 'id' => $document->id, 'type' => $document->kind, 'number' => $document->number, 'reference' => $document->reference, 'amount' => Money::toCents((string) $document->total) * ($document->kind === $raising ? 1 : -1)];
         }
 
-        foreach (PartyPayment::query()->where('party_id', $party->id)->where('kind', $payment)->where('status', 'posted')->whereDate('payment_date', '<=', $to)->get() as $row) {
+        foreach (PartyPayment::query()->where('party_id', $party->id)->where('kind', $payment)->where(fn ($live) => $this->live($live, $to))->whereDate('payment_date', '<=', $to)->get() as $row) {
             $events[] = ['date' => $row->payment_date->toDateString(), 'sort' => 1, 'id' => $row->id, 'type' => $row->kind, 'number' => $row->number, 'reference' => $row->reference, 'amount' => -Money::toCents((string) $row->amount)];
         }
 
@@ -169,10 +180,10 @@ class PartyLedgerService
         // Three queries for every party at once, grouped in memory: one query set per party made ageing take seconds for a
         // thousand customers.
         $company = CurrentCompany::currentId();
-        $documents = DB::table('accounting_party_documents')->where('company_id', $company)->whereIn('party_id', $ids)->whereIn('kind', [$kinds['raising'], $kinds['credit']])->where('status', 'posted')->whereDate('issue_date', '<=', $asOf)
+        $documents = DB::table('accounting_party_documents')->where('company_id', $company)->whereIn('party_id', $ids)->whereIn('kind', [$kinds['raising'], $kinds['credit']])->where(fn ($live) => $this->live($live, $asOf))->whereDate('issue_date', '<=', $asOf)
             ->orderBy('due_date')->orderBy('id')->get(['id', 'party_id', 'kind', 'number', 'issue_date', 'due_date', 'reference', 'total'])->groupBy('party_id');
         $allocations = DB::table('accounting_party_allocations')->where('company_id', $company)->whereIn('party_id', $ids)->whereDate('allocated_on', '<=', $asOf)->get(['party_id', 'document_id', 'payment_id', 'credit_document_id', 'amount'])->groupBy('party_id');
-        $payments = DB::table('accounting_party_payments')->where('company_id', $company)->whereIn('party_id', $ids)->where('kind', $kinds['payment'])->where('status', 'posted')->whereDate('payment_date', '<=', $asOf)
+        $payments = DB::table('accounting_party_payments')->where('company_id', $company)->whereIn('party_id', $ids)->where('kind', $kinds['payment'])->where(fn ($live) => $this->live($live, $asOf))->whereDate('payment_date', '<=', $asOf)
             ->orderBy('payment_date')->get(['id', 'party_id', 'kind', 'number', 'payment_date', 'amount'])->groupBy('party_id');
 
         foreach ($parties as $party) {

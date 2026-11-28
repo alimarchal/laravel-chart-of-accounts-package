@@ -15,6 +15,7 @@ All notable changes to `laravel-chart-of-accounts` will be documented in this fi
 - Reversals: the generic reverse refuses year-end closing entries and entries owned by a module (void or reopen instead); reopening a year with a foreign-currency income/expense account works; a reversal is numbered even if its voucher type was deactivated (#229).
 - A taxed entry cannot be posted inside a filed tax return's period (#226).
 - A party's receivable/payable account cannot change once it has documents or payments, and an account's currency cannot change once it has journal lines (#227).
+- Voiding an invoice, bill or payment records `voided_on` (new migration); ageing, open items, statements and the sub-ledger reconciliation treat it as posted for dates before the void, so past reports still agree with the general ledger (#225).
 
 ## [3.0.0] - 2026-11-09
 
