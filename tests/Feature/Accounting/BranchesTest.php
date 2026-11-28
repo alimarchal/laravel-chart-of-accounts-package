@@ -9,6 +9,8 @@ use Alimarchal\LaravelChartOfAccounts\Models\JournalEntry;
 use Alimarchal\LaravelChartOfAccounts\Models\Party;
 use Alimarchal\LaravelChartOfAccounts\Models\Warehouse;
 use Alimarchal\LaravelChartOfAccounts\Reports\BalanceSheetReport;
+use Alimarchal\LaravelChartOfAccounts\Reports\BranchComparisonReport;
+use Alimarchal\LaravelChartOfAccounts\Reports\ConsolidatedReport;
 use Alimarchal\LaravelChartOfAccounts\Reports\GeneralLedgerReport;
 use Alimarchal\LaravelChartOfAccounts\Reports\IncomeStatementReport;
 use Alimarchal\LaravelChartOfAccounts\Reports\TrialBalanceReport;
@@ -396,4 +398,19 @@ it('compares the branches side by side, and a branch user sees only theirs', fun
     $mine = $this->getJson(BR_API.'/reports/branch-comparison')->assertOk()->json();
 
     expect($mine['data'])->toHaveCount(1)->and($mine['data'][0]['code'])->toBe('KHI')->and($mine['totals']['revenue'])->toEqual('300.00');
+});
+
+it('counts a debit-normal income account (sales returns) as negative revenue, not as an expense, in the branch comparison and the consolidated income statement', function (): void {
+    // 4103 stands in for a contra income account: INCOME type, debit-normal, as the chart templates create Sales Returns.
+    account('4103')->forceFill(['normal_balance' => 'debit'])->save();
+
+    ($this->at)($this->lahore, fn () => journal(['1101' => 1000, '4101' => -1000]));
+    ($this->at)($this->lahore, fn () => journal(['4103' => 200, '1101' => -200]));
+
+    $row = collect((new BranchComparisonReport)->rows())->firstWhere('code', 'LHR');
+    expect($row['revenue'])->toEqual('800.00')->and($row['expenses'])->toEqual('0.00')->and($row['net_income'])->toEqual('800.00');
+
+    $company = app(CurrentCompany::class)->get();
+    $totals = app(ConsolidatedReport::class)->build('income-statement', collect([$company]))['totals']['group'];
+    expect($totals['revenue'])->toEqual('800.00')->and($totals['expenses'])->toEqual('0.00')->and($totals['net_income'])->toEqual('800.00');
 });

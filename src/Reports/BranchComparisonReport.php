@@ -37,8 +37,8 @@ class BranchComparisonReport
             ->where('entry.is_closing_entry', false)
             ->where('entry.entry_date', '>=', $from)
             ->where('entry.entry_date', '<', Carbon::parse($to)->addDay()->toDateString())
-            ->groupBy('entry.branch_id', 'coa.normal_balance')
-            ->selectRaw('entry.branch_id, coa.normal_balance, COALESCE(SUM(line.base_debit), 0) as debits, COALESCE(SUM(line.base_credit), 0) as credits')
+            ->groupBy('entry.branch_id', 'type.code')
+            ->selectRaw('entry.branch_id, type.code as type_code, COALESCE(SUM(line.base_debit), 0) as debits, COALESCE(SUM(line.base_credit), 0) as credits')
             ->get()
             ->groupBy(fn ($row) => $row->branch_id === null ? 0 : (int) $row->branch_id);
 
@@ -60,7 +60,7 @@ class BranchComparisonReport
                 $debits = Money::toCents((string) $row->debits);
                 $credits = Money::toCents((string) $row->credits);
 
-                if ($row->normal_balance === 'credit') {
+                if ($row->type_code === 'INCOME') {
                     $revenue += $credits - $debits;
                 } else {
                     $expenses += $debits - $credits;

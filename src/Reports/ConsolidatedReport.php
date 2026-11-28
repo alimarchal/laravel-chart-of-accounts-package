@@ -119,8 +119,8 @@ class ConsolidatedReport
         }
 
         $rows = app(IncomeStatementReport::class)->rows($filters);
-        $revenue = $rows->where('normal_balance', 'credit')->sum(fn ($row) => Money::toCents((string) $row->balance));
-        $expenses = $rows->where('normal_balance', 'debit')->sum(fn ($row) => Money::toCents((string) $row->balance));
+        $revenue = $rows->where('type_code', 'INCOME')->sum(fn ($row) => Money::toCents((string) $row->total_credits) - Money::toCents((string) $row->total_debits));
+        $expenses = $rows->where('type_code', '!=', 'INCOME')->sum(fn ($row) => Money::toCents((string) $row->total_debits) - Money::toCents((string) $row->total_credits));
 
         return ['rows' => $rows, 'totals' => [
             'revenue' => Money::fromCents($revenue),
