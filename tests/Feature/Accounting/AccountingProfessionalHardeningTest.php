@@ -2,6 +2,7 @@
 
 use Alimarchal\LaravelChartOfAccounts\Actions\CloseFiscalYearAction;
 use Alimarchal\LaravelChartOfAccounts\Database\Seeders\AccountingDatabaseSeeder;
+use Alimarchal\LaravelChartOfAccounts\Exceptions\AccountingException;
 use Alimarchal\LaravelChartOfAccounts\Models\AccountingAuditLog;
 use Alimarchal\LaravelChartOfAccounts\Models\AccountingPeriod;
 use Alimarchal\LaravelChartOfAccounts\Models\BankAccount;
@@ -86,6 +87,43 @@ it('matches bank reconciliation candidates and marks lines reconciled', function
 
     expect($reconciliation->refresh()->status)->toBe('completed')
         ->and($candidates->first()->refresh()->reconciliation_status)->toBe('reconciled');
+});
+
+it('refuses manual reconciliation of lines of other accounts, drafts, later dates and completed reconciliations', function (): void {
+    $bankLedger = ChartOfAccount::query()->where('account_code', '1108')->firstOrFail();
+    $bankAccount = BankAccount::query()->create([
+        'chart_of_account_id' => $bankLedger->id,
+        'account_name' => 'Operating Bank',
+        'account_number' => '001',
+        'bank_name' => 'Test Bank',
+        'is_active' => true,
+    ]);
+
+    $simple = app(SimpleJournalService::class);
+    $lineOf = fn (string $code, $entry) => $entry->lines()->where('chart_of_account_id', account($code)->id)->firstOrFail();
+    $good = $lineOf('1108', $simple->createBalancedEntry('1108', '4101', 100, 'Bank receipt', 'BNK-1', true));
+    $revenue = $lineOf('4101', $simple->createBalancedEntry('1108', '4101', 10, 'Other', 'BNK-2', true));
+    $draft = $lineOf('1108', $simple->createBalancedEntry('1108', '4101', 20, 'Draft', 'BNK-3', false));
+    $later = $lineOf('1108', journal(['1108' => 30, '4101' => -30], now()->addDays(5)->toDateString()));
+
+    $reconciliation = Reconciliation::query()->create([
+        'bank_account_id' => $bankAccount->id,
+        'statement_date' => now()->toDateString(),
+        'statement_balance' => 100,
+        'book_balance' => 0,
+        'status' => 'draft',
+    ]);
+    $matcher = app(BankReconciliationMatcher::class);
+
+    foreach ([$revenue, $draft, $later] as $bad) {
+        expect(fn () => $matcher->reconcile($reconciliation, [$good->id, $bad->id]))->toThrow(AccountingException::class);
+    }
+
+    expect($good->refresh()->reconciliation_status)->not->toBe('reconciled');
+
+    $matcher->reconcile($reconciliation, [$good->id]);
+    expect($reconciliation->refresh()->status)->toBe('completed')
+        ->and(fn () => $matcher->reconcile($reconciliation, [$good->id]))->toThrow(AccountingException::class);
 });
 
 it('creates database audit trigger logs for critical table changes', function (): void {
