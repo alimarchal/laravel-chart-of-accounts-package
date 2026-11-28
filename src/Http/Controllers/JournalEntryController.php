@@ -180,7 +180,7 @@ class JournalEntryController extends Controller
             'reversal_date' => ['nullable', 'date'],
         ]);
 
-        $service->reverse($journalEntry, $validated['description'] ?? null, $validated['reversal_date'] ?? null);
+        $service->reverseManually($journalEntry, $validated['description'] ?? null, $validated['reversal_date'] ?? null);
 
         return back()->with('success', 'Journal entry reversed.');
     }

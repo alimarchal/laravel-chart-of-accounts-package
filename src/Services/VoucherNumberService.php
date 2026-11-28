@@ -55,7 +55,8 @@ class VoucherNumberService
     {
         $type = $this->typeFor($entry);
 
-        if (! $type->is_active) {
+        // A reversal only unwinds history: it is numbered even if the type has been deactivated since.
+        if (! $type->is_active && $entry->reverses_entry_id === null) {
             throw new AccountingException("Voucher type {$type->code} is inactive.");
         }
 

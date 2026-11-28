@@ -57,6 +57,9 @@ class ReverseJournalEntryAction
                 'description' => $description ?? 'Reversal of '.($entry->voucher_number ?? 'journal entry #'.$entry->id),
                 'status' => 'draft',
                 'reverses_entry_id' => $entry->id,
+                // The reversal of a year-end closing entry is one too (it passes the account currency check the closing entry passes).
+                'is_closing_entry' => $entry->is_closing_entry,
+                'closes_period_id' => $entry->closes_period_id,
             ]);
 
             $reversal->forceFill(['sourceable_type' => $entry->sourceable_type, 'sourceable_id' => $entry->sourceable_id])->save();

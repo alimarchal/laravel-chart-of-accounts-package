@@ -202,6 +202,24 @@ class JournalEntryService
         return app(PostJournalEntryAction::class)->execute($journalEntry);
     }
 
+    /**
+     * Reverse an entry on a user's request (the reverse actions of the screens and the API). Year-end closing entries and entries a
+     * module owns (invoices, payments, stock, assets, payroll, tax, revaluation) are refused: reversing them here would leave the
+     * document or the year open while the ledger shows zero. Those are undone from their owner (void, reopen the year), which uses reverse().
+     */
+    public function reverseManually(JournalEntry $journalEntry, ?string $description = null, DateTimeInterface|string|null $reversalDate = null): JournalEntry
+    {
+        if ($journalEntry->is_closing_entry) {
+            throw new AccountingException('A year-end closing entry cannot be reversed here: reopen the fiscal year instead.');
+        }
+
+        if ($journalEntry->origin_module !== null) {
+            throw new AccountingException("This entry belongs to the {$journalEntry->origin_module} module and cannot be reversed here: void or undo the document it came from.");
+        }
+
+        return $this->reverse($journalEntry, $description, $reversalDate);
+    }
+
     public function reverse(JournalEntry $journalEntry, ?string $description = null, DateTimeInterface|string|null $reversalDate = null): JournalEntry
     {
         return app(ReverseJournalEntryAction::class)->execute($journalEntry, $description, $reversalDate);
