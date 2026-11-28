@@ -119,7 +119,7 @@ class JournalEntryApiController extends Controller
         ]);
 
         return JournalEntryResource::make(
-            $service->reverse($journalEntry, $validated['description'] ?? null, $validated['reversal_date'] ?? null)
+            $service->reverseManually($journalEntry, $validated['description'] ?? null, $validated['reversal_date'] ?? null)
                 ->load(self::RELATIONS)
         );
     }
