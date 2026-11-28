@@ -310,3 +310,19 @@ it('takes a reversed sale back out of the tax ledger', function (): void {
     expect(collect($report['rows'])->keyBy('code')['GST17'])->toMatchArray(['base' => '0.00', 'tax' => '0.00'])
         ->and($report['totals'])->toMatchArray(['output_tax' => '0.00', 'input_tax' => '68.00']);
 });
+
+it('keeps a taxed entry dated inside a filed tax period as a draft, until the return is voided', function (): void {
+    ($this->sale)('1000', 5);
+    $return = ($this->tax)()->file(($this->on)(1), ($this->on)(28), account('2104')->id);
+
+    $late = ($this->sale)('500', 10);
+    expect($late->status)->toBe('draft');
+    expect(fn () => app(JournalEntryService::class)->post($late))->toThrow(AccountingException::class, 'already filed');
+
+    // An entry without tax, or one dated after the period, is not affected.
+    journal(['1101' => 10, '4101' => -10], ($this->on)(10));
+    expect(($this->sale)('500', 29)->status)->toBe('posted');
+
+    ($this->tax)()->void($return);
+    expect(app(JournalEntryService::class)->post($late)->status)->toBe('posted');
+});

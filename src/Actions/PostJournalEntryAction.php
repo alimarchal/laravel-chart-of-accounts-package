@@ -10,6 +10,7 @@ use Alimarchal\LaravelChartOfAccounts\Models\CostCenter;
 use Alimarchal\LaravelChartOfAccounts\Models\Currency;
 use Alimarchal\LaravelChartOfAccounts\Models\JournalEntry;
 use Alimarchal\LaravelChartOfAccounts\Models\JournalEntryLine;
+use Alimarchal\LaravelChartOfAccounts\Models\TaxReturn;
 use Alimarchal\LaravelChartOfAccounts\Services\AttachmentService;
 use Alimarchal\LaravelChartOfAccounts\Services\BudgetService;
 use Alimarchal\LaravelChartOfAccounts\Services\FxRevaluationService;
@@ -20,6 +21,7 @@ use Alimarchal\LaravelChartOfAccounts\Support\ControlAccounts;
 use Alimarchal\LaravelChartOfAccounts\Support\Money;
 use Alimarchal\LaravelChartOfAccounts\Support\SourceDocuments;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 
@@ -44,6 +46,7 @@ class PostJournalEntryAction
             }
 
             $period = $this->assertPostable($entry, lockPeriod: true);
+            $this->assertTaxPeriodNotFiled($entry);
 
             // Reversals and closing entries follow the entries they come from.
             if (! $systemGenerated) {
@@ -163,6 +166,24 @@ class PostJournalEntryAction
 
         if ($user !== null && in_array($entry->origin_module, $modules, true) && app(JournalApprovalService::class)->requiresApproval($entry) && ! $user->can('journal-entries.approve')) {
             throw new AccountingException('This posting is at or above the approval threshold: a user who can approve journal entries has to post it.');
+        }
+    }
+
+    /**
+     * A tax return declares every taxed entry dated inside its period: a new taxed posting dated inside a filed period would be in no
+     * return (the next one starts after it). Reversals only unwind history and are exempt; void the return to post into its period.
+     */
+    private function assertTaxPeriodNotFiled(JournalEntry $entry): void
+    {
+        if ($entry->reverses_entry_id !== null || $entry->is_closing_entry || ! $entry->lines->contains(fn ($line) => $line->tax_code_id !== null && $line->tax_role !== null)) {
+            return;
+        }
+
+        $date = Carbon::parse($entry->entry_date)->toDateString();
+        $return = TaxReturn::query()->whereDate('period_from', '<=', $date)->whereDate('period_to', '>=', $date)->first();
+
+        if ($return !== null) {
+            throw new AccountingException("The tax return for {$return->period_from->toDateString()} – {$return->period_to->toDateString()} is already filed: a taxed entry cannot be posted inside it. Void the return first, or date the entry after it.");
         }
     }
 
