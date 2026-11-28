@@ -259,7 +259,7 @@ class PartyDocumentService
                 $this->journals->reverse(JournalEntry::query()->findOrFail($document->journal_entry_id), "Void of {$document->number}");
             }
 
-            $document->forceFill(['status' => 'void'])->save();
+            $document->forceFill(['status' => 'void', 'voided_on' => now()->toDateString()])->save();
             AccountingAuditLog::record($document, 'PARTY_DOCUMENT_VOIDED', null, ['number' => $document->number]);
 
             return $document->refresh();
