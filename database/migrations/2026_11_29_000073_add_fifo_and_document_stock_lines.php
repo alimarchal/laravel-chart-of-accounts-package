@@ -43,8 +43,10 @@ return new class extends Migration
 
         if (Schema::hasColumn('accounting_party_document_lines', 'item_id')) {
             Schema::table('accounting_party_document_lines', function (Blueprint $table): void {
-                $table->dropForeign('acct_pdoc_lines_item_fk');
-                $table->dropForeign('acct_pdoc_lines_wh_fk');
+                // SQLite cannot drop a foreign key by name: it rebuilds the table without the ones named by column.
+                $sqlite = Schema::getConnection()->getDriverName() === 'sqlite';
+                $table->dropForeign($sqlite ? ['item_id'] : 'acct_pdoc_lines_item_fk');
+                $table->dropForeign($sqlite ? ['warehouse_id'] : 'acct_pdoc_lines_wh_fk');
                 $table->dropColumn(['item_id', 'warehouse_id']);
             });
         }
