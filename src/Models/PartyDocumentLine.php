@@ -22,7 +22,7 @@ class PartyDocumentLine extends AccountingModel
 {
     protected $table = 'accounting_party_document_lines';
 
-    protected $fillable = ['document_id', 'line_no', 'description', 'chart_of_account_id', 'cost_center_id', 'quantity', 'unit_price', 'tax_code_id', 'tax_rate', 'net_amount', 'tax_amount'];
+    protected $fillable = ['document_id', 'line_no', 'description', 'chart_of_account_id', 'cost_center_id', 'quantity', 'unit_price', 'tax_code_id', 'tax_rate', 'net_amount', 'tax_amount', 'item_id', 'warehouse_id'];
 
     protected function casts(): array
     {

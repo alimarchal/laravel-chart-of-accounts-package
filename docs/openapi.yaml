@@ -8896,6 +8896,11 @@ paths:
                   type: integer
                 cogs_account_id:
                   type: integer
+                valuation_method:
+                  type: string
+                  enum: [average, fifo]
+                  default: average
+                  description: Moving average cost, or first in first out (oldest cost issued first). Fixed once the item has stock movements.
                 is_active:
                   type: boolean
       parameters:
@@ -8991,6 +8996,11 @@ paths:
                   type: integer
                 cogs_account_id:
                   type: integer
+                valuation_method:
+                  type: string
+                  enum: [average, fifo]
+                  default: average
+                  description: Moving average cost, or first in first out (oldest cost issued first). Fixed once the item has stock movements.
                 is_active:
                   type: boolean
       parameters:
@@ -15128,6 +15138,11 @@ paths:
                       tax_code_id:
                         type: integer
                         description: An output code for invoices and credit notes, an input code for bills and debit notes
+                      item_id:
+                        type: integer
+                        description: A stock line of an invoice (stock leaves at cost, booked to the item's cost of goods sold) or a bill (stock arrives at the line's net amount; chart_of_account_id must be the item's inventory account). Needs warehouse_id. A document that moved stock cannot be voided.
+                      warehouse_id:
+                        type: integer
       parameters:
       - $ref: '#/components/parameters/Company'
   /party-documents/{id}:
@@ -15248,6 +15263,11 @@ paths:
                       tax_code_id:
                         type: integer
                         description: An output code for invoices and credit notes, an input code for bills and debit notes
+                      item_id:
+                        type: integer
+                        description: A stock line of an invoice (stock leaves at cost, booked to the item's cost of goods sold) or a bill (stock arrives at the line's net amount; chart_of_account_id must be the item's inventory account). Needs warehouse_id. A document that moved stock cannot be voided.
+                      warehouse_id:
+                        type: integer
       parameters:
       - $ref: '#/components/parameters/Company'
     delete:
