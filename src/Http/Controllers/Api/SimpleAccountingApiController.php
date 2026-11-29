@@ -97,8 +97,9 @@ abstract class SimpleAccountingApiController extends Controller
             // Own transaction/savepoint: a foreign-key violation must not abort an outer transaction.
             DB::transaction(fn () => $record->delete());
         } catch (QueryException $exception) {
-            // Foreign-key violation (SQLSTATE 23000 / 23503): the record is still referenced.
-            if (in_array((string) $exception->getCode(), ['23000', '23503'], true)) {
+            // Foreign-key violation: the record is still referenced. SQLSTATE 23000 (MySQL, MariaDB, SQLite), 23503 (PostgreSQL), and
+            // 23001 (PostgreSQL 18 and later, for a RESTRICT key).
+            if (in_array((string) $exception->getCode(), ['23000', '23503', '23001'], true)) {
                 throw new AccountingException('This record is in use by other accounting records and cannot be deleted.');
             }
 
