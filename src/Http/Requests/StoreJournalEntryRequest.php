@@ -92,6 +92,7 @@ class StoreJournalEntryRequest extends FormRequest
     {
         return [
             'entry_date' => ['required', 'date'],
+            'auto_reverse_on' => ['nullable', 'date', 'after:entry_date'],
             'branch_id' => ['nullable', 'integer'],
             'voucher_type_id' => ['nullable', 'integer', CompanyRule::exists('accounting_voucher_types', 'id')->where(fn ($query) => $query->where('is_active', true))],
             'voucher_type_code' => ['nullable', 'string', 'max:20'],

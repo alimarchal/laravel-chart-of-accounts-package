@@ -93,6 +93,7 @@ class JournalEntry extends AccountingModel
         'reversed_at',
         'is_closing_entry',
         'closes_period_id',
+        'auto_reverse_on',
         'created_by',
         'updated_by',
     ];
@@ -101,6 +102,7 @@ class JournalEntry extends AccountingModel
     {
         return [
             'entry_date' => 'date',
+            'auto_reverse_on' => 'date',
             'source_document_date' => 'date',
             'fx_rate_to_base' => 'decimal:8',
             'posted_at' => 'datetime',
