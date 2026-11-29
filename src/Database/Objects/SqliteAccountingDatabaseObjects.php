@@ -12,6 +12,7 @@ class SqliteAccountingDatabaseObjects implements AccountingDatabaseObjects
         $this->drop();
         $this->createAuditTriggers();
         $this->createImmutabilityTriggers();
+        $this->createBalanceGuards();
         $this->createChartGuards();
 
         DB::statement(str_replace('je.company_id', 'je.company_id'.$this->ledgerDocumentColumns(), <<<'SQL'
@@ -111,6 +112,30 @@ class SqliteAccountingDatabaseObjects implements AccountingDatabaseObjects
     }
 
     /**
+     * Double entry at the database layer: an entry cannot become posted unless it has two lines and its debits equal its credits (in
+     * the entry's currency and in the base currency), and every line has exactly one side greater than zero. The application checks the
+     * same with friendlier messages; this is what stops a direct write. Lines of a posted entry are immutable, so the balance holds for good.
+     * SQLite keeps decimals as floating point, so the sums are compared rounded to cents.
+     */
+    private function createBalanceGuards(): void
+    {
+        $sum = fn (string $column) => "(SELECT ROUND(COALESCE(SUM({$column}), 0), 2) FROM accounting_journal_entry_lines WHERE journal_entry_id = NEW.id)";
+
+        DB::statement("CREATE TRIGGER acct_journals_balance_guard BEFORE UPDATE OF status ON accounting_journal_entries
+            WHEN NEW.status = 'posted' AND OLD.status <> 'posted' AND (
+                (SELECT COUNT(*) FROM accounting_journal_entry_lines WHERE journal_entry_id = NEW.id) < 2
+                OR {$sum('debit')} <> {$sum('credit')}
+                OR {$sum('base_debit')} <> {$sum('base_credit')}
+            )
+            BEGIN SELECT RAISE(ABORT, 'A journal entry can only be posted when it has at least two lines and its debits equal its credits.'); END");
+
+        $shape = 'NOT ((NEW.debit > 0 AND NEW.credit = 0) OR (NEW.credit > 0 AND NEW.debit = 0))';
+        $message = "SELECT RAISE(ABORT, 'A journal line must have either a debit or a credit greater than zero, not both and not neither.')";
+        DB::statement("CREATE TRIGGER acct_lines_shape_guard_insert BEFORE INSERT ON accounting_journal_entry_lines WHEN {$shape} BEGIN {$message}; END");
+        DB::statement("CREATE TRIGGER acct_lines_shape_guard_update BEFORE UPDATE OF debit, credit ON accounting_journal_entry_lines WHEN {$shape} BEGIN {$message}; END");
+    }
+
+    /**
      * @return array<int, string>
      */
     private function immutabilityTriggers(): array
@@ -121,6 +146,9 @@ class SqliteAccountingDatabaseObjects implements AccountingDatabaseObjects
             'acct_lines_posted_guard_insert',
             'acct_lines_posted_guard_update',
             'acct_lines_posted_guard_delete',
+            'acct_journals_balance_guard',
+            'acct_lines_shape_guard_insert',
+            'acct_lines_shape_guard_update',
         ];
     }
 

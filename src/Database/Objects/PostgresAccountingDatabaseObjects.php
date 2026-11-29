@@ -25,6 +25,7 @@ class PostgresAccountingDatabaseObjects implements AccountingDatabaseObjects
 
         $this->createAuditTriggers();
         $this->createImmutabilityTriggers();
+        $this->createBalanceGuard();
         $this->createChartGuards();
         $this->createViews();
     }
@@ -49,6 +50,8 @@ class PostgresAccountingDatabaseObjects implements AccountingDatabaseObjects
         DB::statement('DROP FUNCTION IF EXISTS accounting_line_company_guard()');
         DB::statement('DROP TRIGGER IF EXISTS acct_journals_group_guard ON accounting_journal_entries');
         DB::statement('DROP FUNCTION IF EXISTS accounting_journal_group_guard()');
+        DB::statement('DROP TRIGGER IF EXISTS acct_journals_balance_guard ON accounting_journal_entries');
+        DB::statement('DROP FUNCTION IF EXISTS accounting_journal_balance_guard()');
         DB::statement('DROP INDEX IF EXISTS acct_currencies_single_base_idx');
     }
 
@@ -138,6 +141,42 @@ class PostgresAccountingDatabaseObjects implements AccountingDatabaseObjects
      * meaning of an account with journal lines cannot change, groups with children stay groups,
      * journal lines stay in their entry's company, and only posting accounts can be posted to.
      */
+    /**
+     * Double entry at the database layer (the line shape is the CHECK constraint above): an entry cannot become posted unless it has
+     * two lines and its debits equal its credits, in the entry's currency and in the base currency. The application checks the same with
+     * friendlier messages; this is what stops a direct write. Lines of a posted entry are immutable, so the balance holds for good.
+     */
+    private function createBalanceGuard(): void
+    {
+        DB::statement(<<<'SQL'
+            CREATE OR REPLACE FUNCTION accounting_journal_balance_guard()
+            RETURNS trigger AS $$
+            DECLARE
+                line_count bigint;
+                debits numeric;
+                credits numeric;
+                base_debits numeric;
+                base_credits numeric;
+            BEGIN
+                IF NEW.status = 'posted' AND OLD.status <> 'posted' THEN
+                    SELECT COUNT(*), COALESCE(SUM(debit), 0), COALESCE(SUM(credit), 0), COALESCE(SUM(base_debit), 0), COALESCE(SUM(base_credit), 0)
+                    INTO line_count, debits, credits, base_debits, base_credits
+                    FROM accounting_journal_entry_lines WHERE journal_entry_id = NEW.id;
+
+                    IF line_count < 2 OR debits <> credits OR base_debits <> base_credits THEN
+                        RAISE EXCEPTION 'A journal entry can only be posted when it has at least two lines and its debits equal its credits.';
+                    END IF;
+                END IF;
+
+                RETURN NEW;
+            END;
+            $$ LANGUAGE plpgsql;
+        SQL);
+
+        DB::statement('DROP TRIGGER IF EXISTS acct_journals_balance_guard ON accounting_journal_entries');
+        DB::statement('CREATE TRIGGER acct_journals_balance_guard BEFORE UPDATE OF status ON accounting_journal_entries FOR EACH ROW EXECUTE FUNCTION accounting_journal_balance_guard()');
+    }
+
     private function createChartGuards(): void
     {
         // Created once the multi-company migration has added company_id.

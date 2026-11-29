@@ -40,21 +40,47 @@ jobs:
         run: .github/run-tests.sh
 
   databases:
-    name: ${{ matrix.db }} (PHP 8.3 / Laravel ${{ matrix.laravel }})
+    name: ${{ matrix.server }} (PHP 8.3 / Laravel ${{ matrix.laravel }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        db: [mysql, mariadb, pgsql]
         laravel: ['12.*', '13.*']
+        server: [mysql-8.0, mysql-8.4, mariadb-10.11, mariadb-11, pgsql-16, pgsql-18, pgsql-19]
         include:
-          - db: mysql
+          - server: mysql-8.0
+            db: mysql
+            image: mysql:8.0
             port: 3306
             username: root
-          - db: mariadb
+          - server: mysql-8.4
+            db: mysql
+            image: mysql:8.4
             port: 3306
             username: root
-          - db: pgsql
+          - server: mariadb-10.11
+            db: mariadb
+            image: mariadb:10.11
+            port: 3306
+            username: root
+          - server: mariadb-11
+            db: mariadb
+            image: mariadb:11
+            port: 3306
+            username: root
+          - server: pgsql-16
+            db: pgsql
+            image: postgres:16
+            port: 5432
+            username: postgres
+          - server: pgsql-18
+            db: pgsql
+            image: postgres:18
+            port: 5432
+            username: postgres
+          - server: pgsql-19
+            db: pgsql
+            image: postgres:19
             port: 5432
             username: postgres
           - laravel: '12.*'
@@ -63,7 +89,7 @@ jobs:
             testbench: '11.*'
     services:
       mysql:
-        image: ${{ matrix.db == 'mysql' && 'mysql:8.0' || matrix.db == 'mariadb' && 'mariadb:11' || 'postgres:16' }}
+        image: ${{ matrix.image }}
         env:
           MYSQL_ROOT_PASSWORD: secret
           MYSQL_DATABASE: coa_test

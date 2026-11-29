@@ -11,6 +11,7 @@ class MySqlAccountingDatabaseObjects implements AccountingDatabaseObjects
     {
         $this->createAuditTriggers();
         $this->createImmutabilityTriggers();
+        $this->createBalanceGuards();
         $this->createChartGuards();
         $this->createViews();
     }
@@ -45,6 +46,34 @@ class MySqlAccountingDatabaseObjects implements AccountingDatabaseObjects
     }
 
     /**
+     * Double entry at the database layer: an entry cannot become posted unless it has two lines and its debits equal its credits (in
+     * the entry's currency and in the base currency), and every line has exactly one side greater than zero. The application checks the
+     * same with friendlier messages; this is what stops a direct write. Lines of a posted entry are immutable, so the balance holds for good.
+     * (Triggers rather than CHECK constraints: they behave the same on every MySQL and MariaDB version.)
+     */
+    protected function createBalanceGuards(): void
+    {
+        $sum = fn (string $column) => "(SELECT COALESCE(SUM({$column}), 0) FROM accounting_journal_entry_lines WHERE journal_entry_id = NEW.id)";
+
+        DB::unprepared("CREATE TRIGGER acct_journals_balance_guard BEFORE UPDATE ON accounting_journal_entries FOR EACH ROW BEGIN
+            IF NEW.status = 'posted' AND OLD.status <> 'posted' AND (
+                (SELECT COUNT(*) FROM accounting_journal_entry_lines WHERE journal_entry_id = NEW.id) < 2
+                OR {$sum('debit')} <> {$sum('credit')}
+                OR {$sum('base_debit')} <> {$sum('base_credit')}
+            ) THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'A journal entry can only be posted when it has at least two lines and its debits equal its credits.'; END IF;
+        END");
+
+        $shape = 'NOT ((NEW.debit > 0 AND NEW.credit = 0) OR (NEW.credit > 0 AND NEW.debit = 0))';
+        $message = "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'A journal line must have either a debit or a credit greater than zero, not both and not neither.'";
+        DB::unprepared("CREATE TRIGGER acct_lines_shape_guard_insert BEFORE INSERT ON accounting_journal_entry_lines FOR EACH ROW BEGIN
+            IF {$shape} THEN {$message}; END IF;
+        END");
+        DB::unprepared("CREATE TRIGGER acct_lines_shape_guard_update BEFORE UPDATE ON accounting_journal_entry_lines FOR EACH ROW BEGIN
+            IF {$shape} THEN {$message}; END IF;
+        END");
+    }
+
+    /**
      * @return array<int, string>
      */
     protected function immutabilityTriggers(): array
@@ -55,6 +84,9 @@ class MySqlAccountingDatabaseObjects implements AccountingDatabaseObjects
             'acct_lines_posted_guard_insert',
             'acct_lines_posted_guard_update',
             'acct_lines_posted_guard_delete',
+            'acct_journals_balance_guard',
+            'acct_lines_shape_guard_insert',
+            'acct_lines_shape_guard_update',
         ];
     }
 
