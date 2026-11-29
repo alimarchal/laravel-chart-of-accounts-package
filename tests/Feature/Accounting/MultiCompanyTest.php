@@ -416,3 +416,43 @@ it('lets an administrator who is not a super-admin add only users of their own c
     app(CompanyService::class)->grantAccess($this->main, $this->subUser, actor: $super);
     expect(DB::table('accounting_company_user')->where('user_id', $this->subUser->id)->where('company_id', $this->main->id)->exists())->toBeTrue();
 });
+
+it('consolidates the trial balance as of a date, a cash flow, and eliminates intercompany accounts', function (): void {
+    $period = AccountingPeriod::query()->where('status', 'open')->firstOrFail();
+    $day = fn (int $n) => $period->start_date->copy()->addDays($n)->toDateString();
+    // 1104 is "due from" in MAIN and 2104-like "due to" in SUB: flagged accounts are eliminated from the group.
+    ChartOfAccount::query()->where('account_code', '1104')->update(['is_intercompany' => true]);
+    ($this->inSub)(fn () => ChartOfAccount::query()->where('account_code', '2101')->update(['is_intercompany' => true]));
+
+    journal(['1101' => 1000, '4101' => -1000], $day(1));
+    journal(['1104' => 300, '1101' => -300], $day(10));               // MAIN lends 300 to SUB (due from SUB)
+    ($this->inSub)(function () use ($day): void {
+        journal(['1101' => 300, '2101' => -300], $day(10));            // SUB owes 300 (due to MAIN)
+        journal(['1101' => 50, '4101' => -50], $day(12));
+    });
+
+    $admin = User::factory()->create();
+    $admin->assignRole('super-admin');
+    Sanctum::actingAs($admin);
+    $url = '/api/v1/accounting/reports/consolidated';
+
+    // As of a date: the 12th's sale is not in.
+    $early = $this->getJson("{$url}/trial-balance?companies=MAIN,SUB&as_of_date=".$day(11))->assertOk();
+    $cash = collect($early->json('data'))->firstWhere('account_code', '1101');
+    expect($cash['companies'])->toBe(['MAIN' => '700.00', 'SUB' => '300.00']);
+
+    // The intercompany accounts are out of the group figures and listed, and the two sides agree (difference 0).
+    $all = $this->getJson("{$url}/trial-balance?companies=MAIN,SUB")->assertOk();
+    expect(collect($all->json('data'))->pluck('account_code')->all())->not->toContain('1104')
+        ->and(collect($all->json('eliminations.rows'))->pluck('account_code')->sort()->values()->all())->toBe(['1104', '2101'])
+        ->and($all->json('eliminations.difference'))->toBe('0.00')
+        ->and($all->json('totals.group.difference'))->toBe('0.00');
+
+    // One side missing shows as a difference.
+    journal(['1104' => 40, '1101' => -40], $day(13));
+    expect($this->getJson("{$url}/trial-balance?companies=MAIN,SUB")->json('eliminations.difference'))->toBe('40.00');
+
+    // Cash flow: cash in and out of each company, by cash account, with the group total.
+    $flow = $this->getJson("{$url}/cash-flow?companies=MAIN,SUB&date_from=".$day(0).'&date_to='.$day(20))->assertOk();
+    expect($flow->json('totals.group.cash_in'))->toBe('1350.00')->and($flow->json('totals.group.cash_out'))->toBe('340.00')->and($flow->json('totals.group.net_cash_flow'))->toBe('1010.00');
+});
