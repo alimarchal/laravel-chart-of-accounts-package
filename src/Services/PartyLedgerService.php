@@ -109,7 +109,16 @@ class PartyLedgerService
 
         $byPayment = $applied->whereNotNull('payment_id')->groupBy('payment_id')->map(fn ($rows) => $rows->sum(fn ($row) => Money::toCents((string) $row->amount)));
 
+        $refunded = 0;
+
         foreach ($payments as $row) {
+            // A refund pays back an unapplied credit or payment: it raises the balance again and uses up the oldest credit first.
+            if ((bool) ($row->is_refund ?? false)) {
+                $refunded += Money::toCents((string) $row->amount);
+
+                continue;
+            }
+
             $left = Money::toCents((string) $row->amount) - (int) ($byPayment[$row->id] ?? 0);
             $balance -= Money::toCents((string) $row->amount);
             // Allocations always sit against documents, so what was applied is already out of the open items.
@@ -118,6 +127,19 @@ class PartyLedgerService
             if ($left !== 0) {
                 $credits[] = ['id' => $row->id, 'kind' => $row->kind, 'number' => $row->number, 'date' => $this->day($row->payment_date), 'open' => Money::fromCents($left)];
             }
+        }
+
+        if ($refunded > 0) {
+            $balance += $refunded;
+            usort($credits, fn (array $a, array $b) => [$a['date'], $a['id']] <=> [$b['date'], $b['id']]);
+
+            foreach ($credits as $index => $credit) {
+                $used = min($refunded, Money::toCents($credit['open']));
+                $refunded -= $used;
+                $credits[$index]['open'] = Money::fromCents(Money::toCents($credit['open']) - $used);
+            }
+
+            $credits = array_values(array_filter($credits, fn (array $credit) => Money::toCents($credit['open']) !== 0));
         }
 
         return ['items' => $items, 'credits' => $credits, 'balance' => Money::fromCents($balance)];
@@ -140,7 +162,7 @@ class PartyLedgerService
         }
 
         foreach (PartyPayment::query()->where('party_id', $party->id)->where('kind', $payment)->where(fn ($live) => $this->live($live, $to))->whereDate('payment_date', '<=', $to)->get() as $row) {
-            $events[] = ['date' => $row->payment_date->toDateString(), 'sort' => 1, 'id' => $row->id, 'type' => $row->kind, 'number' => $row->number, 'reference' => $row->reference, 'amount' => -Money::toCents((string) $row->amount)];
+            $events[] = ['date' => $row->payment_date->toDateString(), 'sort' => 1, 'id' => $row->id, 'type' => $row->is_refund ? 'refund' : $row->kind, 'number' => $row->number, 'reference' => $row->reference, 'amount' => ($row->is_refund ? 1 : -1) * Money::toCents((string) $row->amount)];
         }
 
         usort($events, fn (array $a, array $b) => [$a['date'], $a['sort'], $a['id']] <=> [$b['date'], $b['sort'], $b['id']]);
@@ -186,7 +208,7 @@ class PartyLedgerService
             ->orderBy('due_date')->orderBy('id')->get(['id', 'party_id', 'kind', 'number', 'issue_date', 'due_date', 'reference', 'total'])->groupBy('party_id');
         $allocations = DB::table('accounting_party_allocations')->where('company_id', $company)->whereIn('party_id', $ids)->whereDate('allocated_on', '<=', $asOf)->get(['party_id', 'document_id', 'payment_id', 'credit_document_id', 'amount'])->groupBy('party_id');
         $payments = DB::table('accounting_party_payments')->where('company_id', $company)->whereIn('party_id', $ids)->when($branches !== null, fn ($query) => $query->whereIn('branch_id', $branches))->where('kind', $kinds['payment'])->where(fn ($live) => $this->live($live, $asOf))->whereDate('payment_date', '<=', $asOf)
-            ->orderBy('payment_date')->get(['id', 'party_id', 'kind', 'number', 'payment_date', 'amount'])->groupBy('party_id');
+            ->orderBy('payment_date')->get(['id', 'party_id', 'kind', 'number', 'payment_date', 'amount', 'is_refund'])->groupBy('party_id');
 
         // Allocations carry no branch. Inside a branch, an allocation counts only when everything it ties together is in view, so the
         // branch's sub-ledger agrees with the branch's general ledger; a payment of one branch applied to an invoice of another leaves

@@ -13,7 +13,7 @@ use Illuminate\Support\Facades\DB;
  */
 class DocumentNumberService
 {
-    public const PREFIXES = ['invoice' => 'INV', 'credit_note' => 'CN', 'bill' => 'BILL', 'debit_note' => 'DN', 'receipt' => 'RCT', 'payment' => 'PAY'];
+    public const PREFIXES = ['invoice' => 'INV', 'credit_note' => 'CN', 'bill' => 'BILL', 'debit_note' => 'DN', 'receipt' => 'RCT', 'payment' => 'PAY', 'rct_refund' => 'RRF', 'pay_refund' => 'PRF'];
 
     public function next(string $key, int $year): string
     {

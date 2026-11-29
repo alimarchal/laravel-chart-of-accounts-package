@@ -54,6 +54,7 @@ class PartyPaymentService
             'reference' => ['nullable', 'string', 'max:120'],
             'notes' => ['nullable', 'string', 'max:5000'],
             'branch_id' => ['nullable', 'integer'],
+            'is_refund' => ['nullable', 'boolean'],
             'auto_allocate' => ['nullable', 'boolean'],
             'allocations' => ['nullable', 'array', 'max:200'],
             'allocations.*.document_id' => ['required', 'integer', CompanyRule::exists('accounting_party_documents', 'id')],
@@ -66,6 +67,10 @@ class PartyPaymentService
 
         if (($data['kind'] === 'receipt' && ! $party->isCustomer()) || ($data['kind'] === 'payment' && ! $party->isSupplier())) {
             throw new AccountingException($data['kind'] === 'receipt' ? "{$party->name} is not a customer." : "{$party->name} is not a supplier.");
+        }
+
+        if (! empty($data['is_refund']) && (! empty($data['allocations']) || ! empty($data['auto_allocate']))) {
+            throw new AccountingException('A refund pays back an unapplied credit or payment: it is not allocated to documents.');
         }
 
         return $data;
@@ -97,7 +102,20 @@ class PartyPaymentService
             }
 
             $receipt = $data['kind'] === 'receipt';
-            $number = $this->numbers->next($data['kind'], (int) substr((string) $data['payment_date'], 0, 4));
+            $refund = ! empty($data['is_refund']);
+            $side = $receipt ? 'receivable' : 'payable';
+
+            // A refund pays back what the party is owed and has not used: unapplied credit notes and payments, as of the day.
+            if ($refund) {
+                $open = app(PartyLedgerService::class)->openItems($party, $side, (string) $data['payment_date']);
+                $refundable = array_sum(array_map(fn (array $credit) => Money::toCents($credit['open']), $open['credits']));
+
+                if (Money::toCents((string) $data['amount']) > $refundable) {
+                    throw new AccountingException('The refund of '.Money::fromCents(Money::toCents((string) $data['amount']))." is more than {$party->name} has unapplied: ".Money::fromCents($refundable).'.');
+                }
+            }
+
+            $number = $this->numbers->next($refund ? ($receipt ? 'rct_refund' : 'pay_refund') : $data['kind'], (int) substr((string) $data['payment_date'], 0, 4));
             $control = $this->documents->controlAccount($party, $receipt ? 'receivables' : 'payables');
             $amount = Money::fromCents(Money::toCents((string) $data['amount']));
             $branchId = CurrentBranch::resolve(array_key_exists('branch_id', $data) ? $data['branch_id'] : CurrentBranch::defaultId());
@@ -109,17 +127,18 @@ class PartyPaymentService
                 'source_document_type' => $data['kind'],
                 'source_document_number' => $number,
                 'source_document_date' => $data['payment_date'],
-                'description' => ($receipt ? 'Receipt' : 'Payment')." {$number} — {$party->name}",
+                'description' => ($refund ? 'Refund' : ($receipt ? 'Receipt' : 'Payment'))." {$number} — {$party->name}",
+                // Money in debits the bank; a refund goes the other way round: to a customer, the bank pays out against the receivable; from a supplier, the bank receives against the payable.
                 'lines' => [
-                    ['chart_of_account_id' => $receipt ? $data['account_id'] : $control->id, 'debit' => $amount, 'description' => $data['reference'] ?? null],
-                    ['chart_of_account_id' => $receipt ? $control->id : $data['account_id'], 'credit' => $amount, 'description' => $data['reference'] ?? null],
+                    ['chart_of_account_id' => ($receipt xor $refund) ? $data['account_id'] : $control->id, 'debit' => $amount, 'description' => $data['reference'] ?? null],
+                    ['chart_of_account_id' => ($receipt xor $refund) ? $control->id : $data['account_id'], 'credit' => $amount, 'description' => $data['reference'] ?? null],
                 ],
                 'auto_post' => true,
                 'system_generated' => true,
             ]);
 
             $payment = new PartyPayment(['branch_id' => $entry->branch_id, 'party_id' => $party->id, 'kind' => $data['kind'], 'payment_date' => $data['payment_date'], 'amount' => $amount, 'account_id' => $data['account_id'], 'method' => $data['method'] ?? null, 'reference' => $data['reference'] ?? null, 'notes' => $data['notes'] ?? null]);
-            $payment->forceFill(['number' => $number, 'status' => 'posted', 'journal_entry_id' => $entry->id])->save();
+            $payment->forceFill(['number' => $number, 'status' => 'posted', 'journal_entry_id' => $entry->id, 'is_refund' => $refund])->save();
             AccountingAuditLog::record($payment, 'PARTY_PAYMENT_POSTED', null, ['number' => $number, 'amount' => $amount, 'party_id' => $party->id, 'journal_entry_id' => $entry->id]);
 
             if (! empty($data['allocations'])) {
@@ -144,7 +163,7 @@ class PartyPaymentService
     {
         $key = config('accounting.whatsapp.notifications.receipt');
 
-        if ($payment->kind !== 'receipt' || ! is_string($key) || $key === '' || ! config('accounting.whatsapp.enabled')) {
+        if ($payment->kind !== 'receipt' || $payment->is_refund || ! is_string($key) || $key === '' || ! config('accounting.whatsapp.enabled')) {
             return;
         }
 
@@ -184,6 +203,10 @@ class PartyPaymentService
 
             if ($payment->status !== 'posted') {
                 throw new AccountingException('A voided payment cannot be allocated.');
+            }
+
+            if ($payment->is_refund) {
+                throw new AccountingException('A refund is not allocated to documents.');
             }
 
             $remaining = Money::toCents((string) $payment->amount) - Money::toCents((string) PartyAllocation::query()->where('payment_id', $payment->id)->sum('amount'));
@@ -308,6 +331,10 @@ class PartyPaymentService
      */
     public function unapplied(PartyPayment $payment): string
     {
+        if ($payment->is_refund) {
+            return Money::fromCents(0);
+        }
+
         return Money::fromCents(Money::toCents((string) $payment->amount) - Money::toCents((string) PartyAllocation::query()->where('payment_id', $payment->id)->sum('amount')));
     }
 
