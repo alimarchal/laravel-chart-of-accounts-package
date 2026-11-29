@@ -6,6 +6,7 @@ use Alimarchal\LaravelChartOfAccounts\Exceptions\AccountingException;
 use Alimarchal\LaravelChartOfAccounts\Models\AccountingAuditLog;
 use Alimarchal\LaravelChartOfAccounts\Models\AssetDepreciation;
 use Alimarchal\LaravelChartOfAccounts\Models\FixedAsset;
+use Alimarchal\LaravelChartOfAccounts\Models\JournalEntry;
 use Alimarchal\LaravelChartOfAccounts\Models\VoucherType;
 use Alimarchal\LaravelChartOfAccounts\Support\CompanyRule;
 use Alimarchal\LaravelChartOfAccounts\Support\CurrentCompany;
@@ -319,6 +320,64 @@ class FixedAssetService
         }
 
         return ['months' => count($entries), 'skipped' => $skipped, 'total' => Money::fromCents($total), 'entries' => $entries];
+    }
+
+    /**
+     * Undo a booked depreciation month: the month's entry is reversed and its register rows removed, so the register and the ledger
+     * stay in step and the month can be booked again. A month can be undone only while it is the latest booked month of each of its
+     * assets (undo the later ones first) and none of them has been disposed of since.
+     *
+     * @return array{month: string, assets: int, total: string, reversal_entry_id: int|null}
+     */
+    public function undoDepreciation(string $month): array
+    {
+        if (preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $month) !== 1) {
+            throw new AccountingException('Give the month as YYYY-MM.');
+        }
+
+        return DB::transaction(function () use ($month): array {
+            $rows = AssetDepreciation::query()->whereDate('period_month', $month.'-01')->lockForUpdate()->get();
+
+            if ($rows->isEmpty()) {
+                throw new AccountingException('No depreciation has been booked for '.Carbon::parse($month.'-01')->format('F Y').'.');
+            }
+
+            $assets = FixedAsset::query()->whereIn('id', $rows->pluck('fixed_asset_id'))->lockForUpdate()->get()->keyBy('id');
+
+            foreach ($assets as $asset) {
+                if ($asset->status !== 'active') {
+                    throw new AccountingException("{$asset->name} has been disposed of: its depreciation can no longer be undone.");
+                }
+
+                if (AssetDepreciation::query()->where('fixed_asset_id', $asset->id)->whereDate('period_month', '>', $month.'-01')->exists()) {
+                    throw new AccountingException("Depreciation has been booked for {$asset->name} after ".Carbon::parse($month.'-01')->format('F Y').': undo the later months first.');
+                }
+            }
+
+            $reversal = null;
+
+            foreach ($rows->pluck('journal_entry_id')->unique() as $entryId) {
+                $entry = JournalEntry::query()->findOrFail($entryId);
+
+                if ($entry->reversed_by_entry_id === null) {
+                    $reversal = $this->journals->reverse($entry, 'Reversal of depreciation for '.Carbon::parse($month.'-01')->format('F Y'));
+                }
+            }
+
+            $total = 0;
+
+            foreach ($rows as $row) {
+                $cents = Money::toCents($row->amount);
+                $total += $cents;
+                $asset = $assets[$row->fixed_asset_id];
+                $asset->forceFill(['accumulated_depreciation' => Money::fromCents(Money::toCents($asset->accumulated_depreciation) - $cents)])->save();
+                $row->delete();
+            }
+
+            AccountingAuditLog::record($assets->first(), 'ASSET_DEPRECIATION_UNDONE', null, null, ['month' => $month, 'assets' => $assets->count(), 'total' => Money::fromCents($total), 'reversal_entry_id' => $reversal?->id]);
+
+            return ['month' => $month, 'assets' => $assets->count(), 'total' => Money::fromCents($total), 'reversal_entry_id' => $reversal?->id];
+        });
     }
 
     /**

@@ -132,6 +132,20 @@ class FixedAssetController extends Controller
         });
     }
 
+    public function undoDepreciation(Request $request): RedirectResponse|JsonResponse
+    {
+        $data = $request->validate(['month' => ['required', 'date_format:Y-m']]);
+
+        return $this->guard($request, function () use ($request, $data) {
+            $result = $this->assets->undoDepreciation($data['month']);
+            $message = 'Depreciation for '.Carbon::parse($data['month'].'-01')->format('F Y')." undone: {$result['total']} reversed.";
+
+            return $request->expectsJson()
+                ? response()->json(['message' => $message, 'data' => $result])
+                : to_route($this->routeName('fixed-assets.depreciation'))->with('success', $message);
+        });
+    }
+
     public function dispose(Request $request, FixedAsset $asset): RedirectResponse|JsonResponse
     {
         return $this->guard($request, function () use ($request, $asset) {

@@ -8580,6 +8580,64 @@ paths:
                   format: date
       parameters:
       - $ref: '#/components/parameters/Company'
+  /fixed-assets/depreciation/undo:
+    post:
+      tags:
+      - Fixed assets
+      summary: Undo a booked depreciation month
+      operationId: undo_depreciation
+      description: 'Reverses the month''s journal entry and removes its register rows, so the month can be booked again. Only
+        the latest booked month of each asset can be undone, and not for a disposed asset.
+
+
+        Permission: `fixed-assets.depreciate`.'
+      responses:
+        '200':
+          description: Undone
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  data:
+                    type: object
+                    properties:
+                      month:
+                        type: string
+                      assets:
+                        type: integer
+                      total:
+                        type: string
+                      reversal_entry_id:
+                        type: integer
+                        nullable: true
+                required:
+                - data
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - month
+              properties:
+                month:
+                  type: string
+                  example: 2026-02
+                  description: The month, as YYYY-MM.
+      parameters:
+      - $ref: '#/components/parameters/Company'
   /fixed-assets/export/{format}:
     parameters:
     - name: format
