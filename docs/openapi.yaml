@@ -15576,6 +15576,9 @@ paths:
                         type: integer
                       amount:
                         type: number
+                is_refund:
+                  type: boolean
+                  description: A refund pays back an unapplied credit note or payment of the party (to a customer with kind receipt, from a supplier with kind payment) instead of recording money in or out for documents; it cannot exceed what is unapplied and is not allocated. Numbered RRF-… / PRF-…
                 auto_allocate:
                   type: boolean
                   description: Settle the oldest invoices (bills) first, as far as the amount goes
