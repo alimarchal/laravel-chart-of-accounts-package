@@ -15117,6 +15117,11 @@ paths:
                   type: string
                 prices_include_tax:
                   type: boolean
+                currency_id:
+                  type: integer
+                  description: A foreign currency (amounts of the document are in it); omit for the base currency. A foreign document is booked in that currency at fx_rate_to_base (default the day's rate) and settled by receipts, payments and credit notes in the same currency; the realised exchange difference is booked to the fx_gain_loss account role when it is allocated.
+                fx_rate_to_base:
+                  type: number
                 notes:
                   type: string
                 lines:
@@ -15242,6 +15247,11 @@ paths:
                   type: string
                 prices_include_tax:
                   type: boolean
+                currency_id:
+                  type: integer
+                  description: A foreign currency (amounts of the document are in it); omit for the base currency. A foreign document is booked in that currency at fx_rate_to_base (default the day's rate) and settled by receipts, payments and credit notes in the same currency; the realised exchange difference is booked to the fx_gain_loss account role when it is allocated.
+                fx_rate_to_base:
+                  type: number
                 notes:
                   type: string
                 lines:
@@ -15601,6 +15611,11 @@ paths:
                         type: integer
                       amount:
                         type: number
+                currency_id:
+                  type: integer
+                  description: A foreign currency (the amount is in it); it settles documents in the same currency only. Omit for the base currency; not for refunds.
+                fx_rate_to_base:
+                  type: number
                 is_refund:
                   type: boolean
                   description: A refund pays back an unapplied credit note or payment of the party (to a customer with kind receipt, from a supplier with kind payment) instead of recording money in or out for documents; it cannot exceed what is unapplied and is not allocated. Numbered RRF-… / PRF-…

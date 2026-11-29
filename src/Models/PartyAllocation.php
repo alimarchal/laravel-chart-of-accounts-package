@@ -23,11 +23,11 @@ class PartyAllocation extends AccountingModel
 
     protected $table = 'accounting_party_allocations';
 
-    protected $fillable = ['party_id', 'document_id', 'payment_id', 'credit_document_id', 'amount', 'allocated_on'];
+    protected $fillable = ['party_id', 'document_id', 'payment_id', 'credit_document_id', 'amount', 'allocated_on', 'fx_gain_loss', 'fx_entry_id'];
 
     protected function casts(): array
     {
-        return ['amount' => 'decimal:2', 'allocated_on' => 'date'];
+        return ['amount' => 'decimal:2', 'fx_gain_loss' => 'decimal:2', 'allocated_on' => 'date'];
     }
 
     /**
