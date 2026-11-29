@@ -120,6 +120,15 @@ final class Money
         return ltrim($value, '+');
     }
 
+    /**
+     * The part of a base amount that belongs to `part` of `total` (both in the document's own currency), in cents. Taking the
+     * difference of two shares gives the base amount of a slice, so the slices of a document add up to its base amount exactly.
+     */
+    public static function share(int $base, int $total, int $part): int
+    {
+        return $total === 0 ? 0 : (int) round($base * $part / $total);
+    }
+
     public static function fromCents(int $cents): string
     {
         $sign = $cents < 0 ? '-' : '';

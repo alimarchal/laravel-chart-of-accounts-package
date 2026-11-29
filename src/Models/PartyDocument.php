@@ -42,7 +42,7 @@ class PartyDocument extends AccountingModel
 
     protected function casts(): array
     {
-        return ['issue_date' => 'date', 'due_date' => 'date', 'opening_date' => 'date', 'voided_on' => 'date', 'prices_include_tax' => 'boolean', 'subtotal' => 'decimal:2', 'tax_total' => 'decimal:2', 'total' => 'decimal:2'];
+        return ['issue_date' => 'date', 'due_date' => 'date', 'opening_date' => 'date', 'voided_on' => 'date', 'fx_rate_to_base' => 'decimal:8', 'base_total' => 'decimal:2', 'prices_include_tax' => 'boolean', 'subtotal' => 'decimal:2', 'tax_total' => 'decimal:2', 'total' => 'decimal:2'];
     }
 
     public function isSales(): bool

@@ -4,11 +4,13 @@ namespace Alimarchal\LaravelChartOfAccounts\Services;
 
 use Alimarchal\LaravelChartOfAccounts\Exceptions\AccountingException;
 use Alimarchal\LaravelChartOfAccounts\Models\AccountingAuditLog;
+use Alimarchal\LaravelChartOfAccounts\Models\Currency;
 use Alimarchal\LaravelChartOfAccounts\Models\JournalEntry;
 use Alimarchal\LaravelChartOfAccounts\Models\Party;
 use Alimarchal\LaravelChartOfAccounts\Models\PartyAllocation;
 use Alimarchal\LaravelChartOfAccounts\Models\PartyDocument;
 use Alimarchal\LaravelChartOfAccounts\Models\PartyPayment;
+use Alimarchal\LaravelChartOfAccounts\Support\AccountRoles;
 use Alimarchal\LaravelChartOfAccounts\Support\CompanyRule;
 use Alimarchal\LaravelChartOfAccounts\Support\CurrentBranch;
 use Alimarchal\LaravelChartOfAccounts\Support\Money;
@@ -55,6 +57,9 @@ class PartyPaymentService
             'notes' => ['nullable', 'string', 'max:5000'],
             'branch_id' => ['nullable', 'integer'],
             'is_refund' => ['nullable', 'boolean'],
+            // A foreign-currency receipt or payment settles documents in the same currency; the rate defaults to the day's rate.
+            'currency_id' => ['nullable', 'integer', Rule::exists('accounting_currencies', 'id')->where(fn ($query) => $query->where('is_active', true))],
+            'fx_rate_to_base' => ['nullable', 'numeric', 'gt:0'],
             'auto_allocate' => ['nullable', 'boolean'],
             'allocations' => ['nullable', 'array', 'max:200'],
             'allocations.*.document_id' => ['required', 'integer', CompanyRule::exists('accounting_party_documents', 'id')],
@@ -103,6 +108,12 @@ class PartyPaymentService
 
             $receipt = $data['kind'] === 'receipt';
             $refund = ! empty($data['is_refund']);
+            $currencyId = ! empty($data['currency_id']) && ! Currency::query()->whereKey($data['currency_id'])->value('is_base') ? (int) $data['currency_id'] : null;
+
+            if ($refund && $currencyId !== null) {
+                throw new AccountingException('A refund is made in the base currency.');
+            }
+
             $side = $receipt ? 'receivable' : 'payable';
 
             // A refund pays back what the party is owed and has not used: unapplied credit notes and payments, as of the day.
@@ -129,6 +140,8 @@ class PartyPaymentService
                 'source_document_date' => $data['payment_date'],
                 'description' => ($refund ? 'Refund' : ($receipt ? 'Receipt' : 'Payment'))." {$number} — {$party->name}",
                 // Money in debits the bank; a refund goes the other way round: to a customer, the bank pays out against the receivable; from a supplier, the bank receives against the payable.
+                'currency_id' => $currencyId,
+                'fx_rate_to_base' => $currencyId === null ? null : ($data['fx_rate_to_base'] ?? null),
                 'lines' => [
                     ['chart_of_account_id' => ($receipt xor $refund) ? $data['account_id'] : $control->id, 'debit' => $amount, 'description' => $data['reference'] ?? null],
                     ['chart_of_account_id' => ($receipt xor $refund) ? $control->id : $data['account_id'], 'credit' => $amount, 'description' => $data['reference'] ?? null],
@@ -138,7 +151,13 @@ class PartyPaymentService
             ]);
 
             $payment = new PartyPayment(['branch_id' => $entry->branch_id, 'party_id' => $party->id, 'kind' => $data['kind'], 'payment_date' => $data['payment_date'], 'amount' => $amount, 'account_id' => $data['account_id'], 'method' => $data['method'] ?? null, 'reference' => $data['reference'] ?? null, 'notes' => $data['notes'] ?? null]);
-            $payment->forceFill(['number' => $number, 'status' => 'posted', 'journal_entry_id' => $entry->id, 'is_refund' => $refund])->save();
+            $payment->forceFill([
+                'number' => $number, 'status' => 'posted', 'journal_entry_id' => $entry->id, 'is_refund' => $refund,
+                'currency_id' => $currencyId, 'fx_rate_to_base' => $currencyId === null ? null : $entry->fx_rate_to_base,
+                // What the party's account moved by in the base currency: the base amount of the control line.
+                'base_amount' => Money::fromCents((int) round(DB::table('accounting_journal_entry_lines')->where('journal_entry_id', $entry->id)->where('chart_of_account_id', $control->id)
+                    ->selectRaw('COALESCE(SUM(base_debit), 0) + COALESCE(SUM(base_credit), 0) as base')->value('base') * 100)),
+            ])->save();
             AccountingAuditLog::record($payment, 'PARTY_PAYMENT_POSTED', null, ['number' => $number, 'amount' => $amount, 'party_id' => $party->id, 'journal_entry_id' => $entry->id]);
 
             if (! empty($data['allocations'])) {
@@ -215,14 +234,17 @@ class PartyPaymentService
             foreach ($allocations as $row) {
                 $cents = Money::toCents((string) $row['amount']);
                 $document = PartyDocument::query()->lockForUpdate()->findOrFail($row['document_id']);
-                $this->assertAllocatable($document, $payment->party_id, $kind, $cents);
+                $this->assertAllocatable($document, $payment->party_id, $kind, $cents, $payment->currency_id);
+                $openBefore = Money::toCents($this->documents->openAmount($document));
+                $leftBefore = $remaining;
 
                 if ($cents > $remaining) {
                     throw new AccountingException("{$payment->number} has only ".Money::fromCents($remaining).' left to allocate.');
                 }
 
                 $remaining -= $cents;
-                PartyAllocation::query()->create(['party_id' => $payment->party_id, 'document_id' => $document->id, 'payment_id' => $payment->id, 'amount' => Money::fromCents($cents), 'allocated_on' => max($payment->payment_date, $document->issue_date)->toDateString()]);
+                $allocation = PartyAllocation::query()->create(['party_id' => $payment->party_id, 'document_id' => $document->id, 'payment_id' => $payment->id, 'amount' => Money::fromCents($cents), 'allocated_on' => max($payment->payment_date, $document->issue_date)->toDateString()]);
+                $this->settleExchange($allocation, $payment->party_id, $payment->kind === 'receipt', $document, $openBefore, $cents, Money::toCents($payment->base_amount ?? $payment->amount), Money::toCents($payment->amount), $leftBefore);
             }
 
             AccountingAuditLog::record($payment, 'PARTY_PAYMENT_ALLOCATED', null, ['allocations' => count($allocations)]);
@@ -277,14 +299,17 @@ class PartyPaymentService
             foreach ($allocations as $row) {
                 $cents = Money::toCents((string) $row['amount']);
                 $document = PartyDocument::query()->lockForUpdate()->findOrFail($row['document_id']);
-                $this->assertAllocatable($document, $credit->party_id, $kind, $cents);
+                $this->assertAllocatable($document, $credit->party_id, $kind, $cents, $credit->currency_id);
+                $openBefore = Money::toCents($this->documents->openAmount($document));
+                $leftBefore = $remaining;
 
                 if ($cents > $remaining) {
                     throw new AccountingException("{$credit->number} has only ".Money::fromCents($remaining).' left to apply.');
                 }
 
                 $remaining -= $cents;
-                PartyAllocation::query()->create(['party_id' => $credit->party_id, 'document_id' => $document->id, 'credit_document_id' => $credit->id, 'amount' => Money::fromCents($cents), 'allocated_on' => max($credit->issue_date, $document->issue_date)->toDateString()]);
+                $allocation = PartyAllocation::query()->create(['party_id' => $credit->party_id, 'document_id' => $document->id, 'credit_document_id' => $credit->id, 'amount' => Money::fromCents($cents), 'allocated_on' => max($credit->issue_date, $document->issue_date)->toDateString()]);
+                $this->settleExchange($allocation, $credit->party_id, $credit->kind === 'credit_note', $document, $openBefore, $cents, Money::toCents($credit->base_total ?? $credit->total), Money::toCents($credit->total), $leftBefore);
             }
 
             AccountingAuditLog::record($credit, 'PARTY_CREDIT_APPLIED', null, ['allocations' => count($allocations)]);
@@ -298,8 +323,11 @@ class PartyPaymentService
      */
     public function unallocate(PartyAllocation $allocation): void
     {
-        AccountingAuditLog::record($allocation, 'PARTY_ALLOCATION_REMOVED', ['document_id' => $allocation->document_id, 'amount' => $allocation->amount]);
-        $allocation->delete();
+        DB::transaction(function () use ($allocation): void {
+            $this->reverseExchange($allocation);
+            AccountingAuditLog::record($allocation, 'PARTY_ALLOCATION_REMOVED', ['document_id' => $allocation->document_id, 'amount' => $allocation->amount]);
+            $allocation->delete();
+        });
     }
 
     /**
@@ -316,6 +344,10 @@ class PartyPaymentService
 
             if ($payment->journal_entry_id !== null) {
                 $this->journals->reverse(JournalEntry::query()->findOrFail($payment->journal_entry_id), "Void of {$payment->number}");
+            }
+
+            foreach (PartyAllocation::query()->where('payment_id', $payment->id)->get() as $allocation) {
+                $this->reverseExchange($allocation);
             }
 
             PartyAllocation::query()->where('payment_id', $payment->id)->delete();
@@ -338,8 +370,66 @@ class PartyPaymentService
         return Money::fromCents(Money::toCents((string) $payment->amount) - Money::toCents((string) PartyAllocation::query()->where('payment_id', $payment->id)->sum('amount')));
     }
 
-    private function assertAllocatable(PartyDocument $document, int $partyId, string $kind, int $cents): void
+    /**
+     * The realised exchange difference of an allocation between two foreign-currency items (or one foreign item and the base currency's
+     * own): what the settling side is worth in the base currency against what the document it settles was booked at. A gain (receivables:
+     * paid at a higher rate than invoiced; payables: paid at a lower rate than billed) debits the control account and credits the
+     * exchange account; a loss does the reverse. Same-currency base documents have no difference and book nothing.
+     */
+    private function settleExchange(PartyAllocation $allocation, int $partyId, bool $receivable, PartyDocument $document, int $openBefore, int $cents, int $sourceBase, int $sourceTotal, int $sourceLeftBefore): void
     {
+        $documentBase = Money::toCents($document->base_total ?? $document->total);
+        $documentTotal = Money::toCents($document->total);
+        $documentSlice = Money::share($documentBase, $documentTotal, $openBefore) - Money::share($documentBase, $documentTotal, $openBefore - $cents);
+        $sourceSlice = Money::share($sourceBase, $sourceTotal, $sourceLeftBefore) - Money::share($sourceBase, $sourceTotal, $sourceLeftBefore - $cents);
+        $gain = $receivable ? $sourceSlice - $documentSlice : $documentSlice - $sourceSlice;
+
+        if ($gain === 0) {
+            return;
+        }
+
+        $fx = AccountRoles::account('fx_gain_loss') ?? throw new AccountingException('Set the exchange gain or loss account (Account roles) to settle foreign-currency documents.');
+        $party = Party::query()->findOrFail($partyId);
+        $control = $this->documents->controlAccount($party, $receivable ? 'receivables' : 'payables');
+        $amount = Money::fromCents(abs($gain));
+        $date = Carbon::parse($allocation->allocated_on)->toDateString();
+        $entry = $this->journals->create([
+            'branch_id' => $document->branch_id,
+            'entry_date' => $date,
+            'origin_module' => $receivable ? 'receivables' : 'payables',
+            'reference' => $document->number,
+            'description' => "Exchange difference on {$document->number} — {$party->name}",
+            'lines' => [
+                ['chart_of_account_id' => $gain > 0 ? $control->id : $fx->id, 'debit' => $amount, 'credit' => 0],
+                ['chart_of_account_id' => $gain > 0 ? $fx->id : $control->id, 'debit' => 0, 'credit' => $amount],
+            ],
+            'auto_post' => true,
+            'system_generated' => true,
+        ]);
+        $allocation->forceFill(['fx_gain_loss' => Money::fromCents($gain), 'fx_entry_id' => $entry->id])->save();
+        AccountingAuditLog::record($allocation, 'PARTY_EXCHANGE_DIFFERENCE', null, ['document_id' => $document->id, 'gain_loss' => Money::fromCents($gain), 'journal_entry_id' => $entry->id]);
+    }
+
+    /** Take an allocation's exchange difference back out of the books (the allocation is being released). */
+    private function reverseExchange(PartyAllocation $allocation): void
+    {
+        if ($allocation->fx_entry_id === null) {
+            return;
+        }
+
+        $entry = JournalEntry::query()->find($allocation->fx_entry_id);
+
+        if ($entry !== null && $entry->reversed_by_entry_id === null) {
+            $this->journals->reverse($entry, 'Reversal of exchange difference');
+        }
+    }
+
+    private function assertAllocatable(PartyDocument $document, int $partyId, string $kind, int $cents, ?int $currencyId = null): void
+    {
+        if ((int) $document->currency_id !== (int) $currencyId) {
+            throw new AccountingException("Document {$document->number} is in another currency: a payment or credit note settles documents in its own currency.");
+        }
+
         if ($document->party_id !== $partyId || $document->kind !== $kind || $document->status !== 'posted') {
             throw new AccountingException("Document {$document->number} cannot be settled here: it must be a posted {$kind} of the same party.");
         }

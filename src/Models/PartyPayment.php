@@ -35,7 +35,7 @@ class PartyPayment extends AccountingModel
 
     protected function casts(): array
     {
-        return ['payment_date' => 'date', 'voided_on' => 'date', 'amount' => 'decimal:2', 'is_refund' => 'boolean'];
+        return ['payment_date' => 'date', 'voided_on' => 'date', 'amount' => 'decimal:2', 'fx_rate_to_base' => 'decimal:8', 'base_amount' => 'decimal:2', 'is_refund' => 'boolean'];
     }
 
     /**

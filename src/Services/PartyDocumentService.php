@@ -5,6 +5,7 @@ namespace Alimarchal\LaravelChartOfAccounts\Services;
 use Alimarchal\LaravelChartOfAccounts\Exceptions\AccountingException;
 use Alimarchal\LaravelChartOfAccounts\Models\AccountingAuditLog;
 use Alimarchal\LaravelChartOfAccounts\Models\ChartOfAccount;
+use Alimarchal\LaravelChartOfAccounts\Models\Currency;
 use Alimarchal\LaravelChartOfAccounts\Models\InventoryItem;
 use Alimarchal\LaravelChartOfAccounts\Models\JournalEntry;
 use Alimarchal\LaravelChartOfAccounts\Models\Party;
@@ -55,6 +56,9 @@ class PartyDocumentService
             'prices_include_tax' => ['nullable', 'boolean'],
             'notes' => ['nullable', 'string', 'max:5000'],
             'branch_id' => ['nullable', 'integer'],
+            // A foreign-currency document: amounts in that currency; the rate to the base currency is the day's rate when left out.
+            'currency_id' => ['nullable', 'integer', Rule::exists('accounting_currencies', 'id')->where(fn ($query) => $query->where('is_active', true))],
+            'fx_rate_to_base' => ['nullable', 'numeric', 'gt:0'],
             'lines' => ['required', 'array', 'min:1', 'max:200'],
             'lines.*.description' => ['nullable', 'string', 'max:255'],
             'lines.*.chart_of_account_id' => ['required', 'integer', CompanyRule::exists('accounting_chart_of_accounts', 'id')->where(fn ($query) => $query->where('is_group', false)->where('is_active', true)->whereNull('control_type'))],
@@ -162,7 +166,7 @@ class PartyDocumentService
 
         return DB::transaction(function () use ($data, $computed): PartyDocument {
             $document = new PartyDocument(['branch_id' => CurrentBranch::resolve(array_key_exists('branch_id', $data) ? $data['branch_id'] : CurrentBranch::defaultId()), 'party_id' => $data['party_id'], 'kind' => $data['kind'], 'issue_date' => $data['issue_date'], 'due_date' => $data['due_date'], 'opening_date' => $data['opening_date'] ?? null, 'reference' => $data['reference'] ?? null, 'prices_include_tax' => (bool) ($data['prices_include_tax'] ?? false), 'notes' => $data['notes'] ?? null]);
-            $document->forceFill(['status' => 'draft', ...$this->totals($computed)])->save();
+            $document->forceFill(['status' => 'draft', ...$this->totals($computed), ...$this->currencyFields($data)])->save();
             $this->saveLines($document, $computed['lines']);
             AccountingAuditLog::record($document, 'PARTY_DOCUMENT_CREATED', null, ['kind' => $document->kind, 'party_id' => $document->party_id, 'total' => $document->total]);
 
@@ -185,7 +189,7 @@ class PartyDocumentService
             }
 
             $document->fill(['branch_id' => array_key_exists('branch_id', $data) ? CurrentBranch::resolve($data['branch_id']) : $document->branch_id, 'party_id' => $data['party_id'], 'issue_date' => $data['issue_date'], 'due_date' => $data['due_date'], 'opening_date' => $data['opening_date'] ?? null, 'reference' => $data['reference'] ?? null, 'prices_include_tax' => (bool) ($data['prices_include_tax'] ?? false), 'notes' => $data['notes'] ?? null]);
-            $document->forceFill($this->totals($computed))->save();
+            $document->forceFill([...$this->totals($computed), ...$this->currencyFields($data)])->save();
             $document->lines()->delete();
             $this->saveLines($document, $computed['lines']);
             AccountingAuditLog::record($document, 'PARTY_DOCUMENT_UPDATED', null, ['total' => $document->total]);
@@ -236,12 +240,20 @@ class PartyDocumentService
                 'source_document_number' => $number,
                 'source_document_date' => $document->issue_date->toDateString(),
                 'description' => ucfirst(str_replace('_', ' ', $document->kind))." {$number} — {$party->name}",
+                'currency_id' => $document->currency_id,
+                'fx_rate_to_base' => $document->fx_rate_to_base,
                 'lines' => $this->entryLines($document, $control),
                 'auto_post' => true,
                 'system_generated' => true,
             ]);
 
-            $document->forceFill(['number' => $number, 'status' => 'posted', 'journal_entry_id' => $entry->id])->save();
+            // What the party's account stands at in the base currency: the base amount of the control line of the entry.
+            $baseTotal = Money::fromCents((int) round(DB::table('accounting_journal_entry_lines')->where('journal_entry_id', $entry->id)->where('chart_of_account_id', $control->id)
+                ->selectRaw('COALESCE(SUM(base_debit), 0) + COALESCE(SUM(base_credit), 0) as base')->value('base') * 100));
+            $document->forceFill([
+                'number' => $number, 'status' => 'posted', 'journal_entry_id' => $entry->id, 'base_total' => $baseTotal,
+                'fx_rate_to_base' => $document->currency_id === null ? null : $entry->fx_rate_to_base,
+            ])->save();
             $this->moveStock($document, $entry->id);
             AccountingAuditLog::record($document, 'PARTY_DOCUMENT_POSTED', null, ['number' => $number, 'total' => $document->total, 'journal_entry_id' => $entry->id]);
 
@@ -399,6 +411,21 @@ class PartyDocumentService
                 ? $inventory->issueForDocument((int) $line->item_id, (int) $line->warehouse_id, (string) $line->quantity, $date, (string) $document->number, $document->branch_id)
                 : $inventory->receiveForDocument((int) $line->item_id, (int) $line->warehouse_id, (string) $line->quantity, Money::toCents($line->net_amount), $date, (string) $document->number, $entryId);
         }
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     * @return array{currency_id: int|null, fx_rate_to_base: string|null}
+     */
+    private function currencyFields(array $data): array
+    {
+        $currencyId = ! empty($data['currency_id']) ? (int) $data['currency_id'] : null;
+
+        if ($currencyId !== null && (bool) Currency::query()->whereKey($currencyId)->value('is_base')) {
+            $currencyId = null;
+        }
+
+        return ['currency_id' => $currencyId, 'fx_rate_to_base' => $currencyId === null || empty($data['fx_rate_to_base']) ? null : (string) $data['fx_rate_to_base']];
     }
 
     private function cents(string $quantity, string $price): int

@@ -87,18 +87,20 @@ class PartyLedgerService
         $asDocument = $applied->groupBy('document_id')->map(fn ($rows) => $rows->sum(fn ($row) => Money::toCents((string) $row->amount)));
         $asCredit = $applied->whereNotNull('credit_document_id')->groupBy('credit_document_id')->map(fn ($rows) => $rows->sum(fn ($row) => Money::toCents((string) $row->amount)));
 
+        // Amounts are in the base currency: a foreign-currency document counts at the base amount it was booked at (its share still open).
         foreach ($documents as $document) {
             $total = Money::toCents((string) $document->total);
+            $base = Money::toCents((string) ($document->base_total ?? $document->total));
 
             if ($document->kind === $raising) {
-                $open = $total - (int) ($asDocument[$document->id] ?? 0);
+                $open = Money::share($base, $total, $total - (int) ($asDocument[$document->id] ?? 0));
                 $balance += $open;
 
                 if ($open !== 0) {
-                    $items[] = ['id' => $document->id, 'kind' => $document->kind, 'number' => $document->number, 'issue_date' => $this->day($document->issue_date), 'due_date' => $this->day($document->due_date), 'reference' => $document->reference, 'total' => $document->total, 'open' => Money::fromCents($open), 'days_overdue' => max(0, (int) round(($asOfTime - (int) strtotime($this->day($document->due_date).' UTC')) / 86400))];
+                    $items[] = ['id' => $document->id, 'kind' => $document->kind, 'number' => $document->number, 'issue_date' => $this->day($document->issue_date), 'due_date' => $this->day($document->due_date), 'reference' => $document->reference, 'total' => Money::fromCents($base), 'open' => Money::fromCents($open), 'days_overdue' => max(0, (int) round(($asOfTime - (int) strtotime($this->day($document->due_date).' UTC')) / 86400))];
                 }
             } else {
-                $left = $total - (int) ($asCredit[$document->id] ?? 0);
+                $left = Money::share($base, $total, $total - (int) ($asCredit[$document->id] ?? 0));
                 $balance -= $left;
 
                 if ($left !== 0) {
@@ -114,15 +116,15 @@ class PartyLedgerService
         foreach ($payments as $row) {
             // A refund pays back an unapplied credit or payment: it raises the balance again and uses up the oldest credit first.
             if ((bool) ($row->is_refund ?? false)) {
-                $refunded += Money::toCents((string) $row->amount);
+                $refunded += Money::toCents((string) ($row->base_amount ?? $row->amount));
 
                 continue;
             }
 
-            $left = Money::toCents((string) $row->amount) - (int) ($byPayment[$row->id] ?? 0);
-            $balance -= Money::toCents((string) $row->amount);
-            // Allocations always sit against documents, so what was applied is already out of the open items.
-            $balance += (int) ($byPayment[$row->id] ?? 0);
+            // What is left of the payment, at the base amount it was booked at; what was applied is already out of the open items.
+            $amount = Money::toCents((string) $row->amount);
+            $left = Money::share(Money::toCents((string) ($row->base_amount ?? $row->amount)), $amount, $amount - (int) ($byPayment[$row->id] ?? 0));
+            $balance -= $left;
 
             if ($left !== 0) {
                 $credits[] = ['id' => $row->id, 'kind' => $row->kind, 'number' => $row->number, 'date' => $this->day($row->payment_date), 'open' => Money::fromCents($left)];
@@ -158,11 +160,11 @@ class PartyLedgerService
         $events = [];
 
         foreach (PartyDocument::query()->where('party_id', $party->id)->whereIn('kind', [$raising, $credit])->where(fn ($live) => $this->live($live, $to))->whereDate('issue_date', '<=', $to)->get() as $document) {
-            $events[] = ['date' => $document->issue_date->toDateString(), 'sort' => 0, 'id' => $document->id, 'type' => $document->kind, 'number' => $document->number, 'reference' => $document->reference, 'amount' => Money::toCents((string) $document->total) * ($document->kind === $raising ? 1 : -1)];
+            $events[] = ['date' => $document->issue_date->toDateString(), 'sort' => 0, 'id' => $document->id, 'type' => $document->kind, 'number' => $document->number, 'reference' => $document->reference, 'amount' => Money::toCents((string) ($document->base_total ?? $document->total)) * ($document->kind === $raising ? 1 : -1)];
         }
 
         foreach (PartyPayment::query()->where('party_id', $party->id)->where('kind', $payment)->where(fn ($live) => $this->live($live, $to))->whereDate('payment_date', '<=', $to)->get() as $row) {
-            $events[] = ['date' => $row->payment_date->toDateString(), 'sort' => 1, 'id' => $row->id, 'type' => $row->is_refund ? 'refund' : $row->kind, 'number' => $row->number, 'reference' => $row->reference, 'amount' => ($row->is_refund ? 1 : -1) * Money::toCents((string) $row->amount)];
+            $events[] = ['date' => $row->payment_date->toDateString(), 'sort' => 1, 'id' => $row->id, 'type' => $row->is_refund ? 'refund' : $row->kind, 'number' => $row->number, 'reference' => $row->reference, 'amount' => ($row->is_refund ? 1 : -1) * Money::toCents((string) ($row->base_amount ?? $row->amount))];
         }
 
         usort($events, fn (array $a, array $b) => [$a['date'], $a['sort'], $a['id']] <=> [$b['date'], $b['sort'], $b['id']]);
@@ -205,10 +207,10 @@ class PartyLedgerService
         $company = CurrentCompany::currentId();
         $branches = CurrentBranch::reportIds();
         $documents = DB::table('accounting_party_documents')->where('company_id', $company)->whereIn('party_id', $ids)->when($branches !== null, fn ($query) => $query->whereIn('branch_id', $branches))->whereIn('kind', [$kinds['raising'], $kinds['credit']])->where(fn ($live) => $this->live($live, $asOf))->whereDate('issue_date', '<=', $asOf)
-            ->orderBy('due_date')->orderBy('id')->get(['id', 'party_id', 'kind', 'number', 'issue_date', 'due_date', 'reference', 'total'])->groupBy('party_id');
+            ->orderBy('due_date')->orderBy('id')->get(['id', 'party_id', 'kind', 'number', 'issue_date', 'due_date', 'reference', 'total', 'base_total'])->groupBy('party_id');
         $allocations = DB::table('accounting_party_allocations')->where('company_id', $company)->whereIn('party_id', $ids)->whereDate('allocated_on', '<=', $asOf)->get(['party_id', 'document_id', 'payment_id', 'credit_document_id', 'amount'])->groupBy('party_id');
         $payments = DB::table('accounting_party_payments')->where('company_id', $company)->whereIn('party_id', $ids)->when($branches !== null, fn ($query) => $query->whereIn('branch_id', $branches))->where('kind', $kinds['payment'])->where(fn ($live) => $this->live($live, $asOf))->whereDate('payment_date', '<=', $asOf)
-            ->orderBy('payment_date')->get(['id', 'party_id', 'kind', 'number', 'payment_date', 'amount', 'is_refund'])->groupBy('party_id');
+            ->orderBy('payment_date')->get(['id', 'party_id', 'kind', 'number', 'payment_date', 'amount', 'base_amount', 'is_refund'])->groupBy('party_id');
 
         // Allocations carry no branch. Inside a branch, an allocation counts only when everything it ties together is in view, so the
         // branch's sub-ledger agrees with the branch's general ledger; a payment of one branch applied to an invoice of another leaves
