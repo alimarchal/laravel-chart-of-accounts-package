@@ -133,18 +133,29 @@ class PartyLedgerService
 
         if ($refunded > 0) {
             $balance += $refunded;
-            usort($credits, fn (array $a, array $b) => [$a['date'], $a['id']] <=> [$b['date'], $b['id']]);
-
-            foreach ($credits as $index => $credit) {
-                $used = min($refunded, Money::toCents($credit['open']));
-                $refunded -= $used;
-                $credits[$index]['open'] = Money::fromCents(Money::toCents($credit['open']) - $used);
-            }
-
-            $credits = array_values(array_filter($credits, fn (array $credit) => Money::toCents($credit['open']) !== 0));
+            $credits = $this->useUpCredits($credits, $refunded);
         }
 
         return ['items' => $items, 'credits' => $credits, 'balance' => Money::fromCents($balance)];
+    }
+
+    /**
+     * What is left of the unapplied credits after a refund of `$refunded` cents took the oldest first.
+     *
+     * @param  list<array<string, mixed>>  $credits
+     * @return list<array<string, mixed>>
+     */
+    private function useUpCredits(array $credits, int $refunded): array
+    {
+        usort($credits, fn (array $a, array $b) => [$a['date'], $a['id']] <=> [$b['date'], $b['id']]);
+
+        foreach ($credits as $index => $credit) {
+            $used = min($refunded, Money::toCents((string) $credit['open']));
+            $refunded -= $used;
+            $credits[$index]['open'] = Money::fromCents(Money::toCents((string) $credit['open']) - $used);
+        }
+
+        return array_values(array_filter($credits, fn (array $credit) => Money::toCents((string) $credit['open']) !== 0));
     }
 
     /**
