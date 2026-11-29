@@ -186,3 +186,41 @@ it('keeps the opening accumulated depreciation in the register and counts a mont
         // Mid-month the second month's depreciation, dated at its month end, is not booked yet.
         ->and($row($midMonth))->toMatchArray(['accumulated' => '22200.00', 'book_value' => '13800.00']);
 });
+
+it('undoes a booked depreciation month, latest first, and the month can be booked again', function (): void {
+    $asset = ($this->make)(['offset_account_id' => account('1101')->id, 'cost' => '1200']);
+    ($this->service)()->run(($this->monthEnd)(1));   // January and February, 100 each
+
+    $january = $this->start->format('Y-m');
+    $february = $this->start->copy()->addMonth()->format('Y-m');
+
+    expect(fn () => ($this->service)()->undoDepreciation($january))->toThrow(AccountingException::class, 'undo the later months first')
+        ->and(fn () => ($this->service)()->undoDepreciation($this->start->copy()->addMonths(5)->format('Y-m')))->toThrow(AccountingException::class, 'No depreciation has been booked');
+
+    $result = ($this->service)()->undoDepreciation($february);
+    expect($result['total'])->toBe('100.00')->and($result['reversal_entry_id'])->not->toBeNull()
+        ->and($asset->refresh()->accumulated_depreciation)->toBe('100.00')
+        ->and(AssetDepreciation::query()->where('fixed_asset_id', $asset->id)->count())->toBe(1)
+        ->and(($this->service)()->reconcile(now()->toDateString())['difference'])->toBe('0.00');
+
+    // The register and the ledger agree again, and the month books afresh.
+    expect(($this->service)()->run(($this->monthEnd)(1))['months'])->toBe(1)
+        ->and($asset->refresh()->accumulated_depreciation)->toBe('200.00')
+        ->and(($this->service)()->reconcile(now()->toDateString())['difference'])->toBe('0.00');
+});
+
+it('does not undo the depreciation of a disposed asset, and offers the undo over the API', function (): void {
+    $asset = ($this->make)(['cost' => '1200']);
+    ($this->service)()->run(($this->monthEnd)(1));
+    ($this->service)()->dispose($asset, ['disposal_date' => $this->start->copy()->addMonths(4)->toDateString(), 'gain_loss_account_id' => account('5102')->id]);
+
+    expect(fn () => ($this->service)()->undoDepreciation($this->start->format('Y-m')))->toThrow(AccountingException::class, 'disposed of');
+
+    $second = ($this->make)(['code' => 'EQ-2', 'name' => 'Laptop', 'cost' => '600', 'useful_life_months' => 6, 'acquisition_date' => $this->start->copy()->addMonths(8)->toDateString()]);
+    ($this->service)()->run($this->start->copy()->addMonths(8)->endOfMonth()->toDateString(), [$second->id]);
+
+    Sanctum::actingAs($this->accountant);
+    $this->postJson('/api/v1/accounting/fixed-assets/depreciation/undo', ['month' => 'nope'])->assertUnprocessable();
+    $this->postJson('/api/v1/accounting/fixed-assets/depreciation/undo', ['month' => $this->start->copy()->addMonths(8)->format('Y-m')])
+        ->assertOk()->assertJsonPath('data.total', '100.00');
+});

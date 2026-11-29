@@ -291,6 +291,7 @@ Route::middleware($apiMiddleware)
         Route::post('fixed-assets', [FixedAssetController::class, 'store'])->name('fixed-assets.store')->middleware('can:fixed-assets.create');
         Route::get('fixed-assets/depreciation', [FixedAssetController::class, 'depreciation'])->name('fixed-assets.depreciation')->middleware('can:fixed-assets.view');
         Route::post('fixed-assets/depreciation', [FixedAssetController::class, 'runDepreciation'])->name('fixed-assets.depreciation.run')->middleware('can:fixed-assets.depreciate');
+        Route::post('fixed-assets/depreciation/undo', [FixedAssetController::class, 'undoDepreciation'])->name('fixed-assets.depreciation.undo')->middleware('can:fixed-assets.depreciate');
         Route::get('fixed-assets/export/{format}', [FixedAssetController::class, 'export'])->whereIn('format', ['csv', 'xlsx', 'pdf'])->name('fixed-assets.export')->middleware('can:fixed-assets.view');
         Route::get('fixed-assets/{asset}', [FixedAssetController::class, 'show'])->name('fixed-assets.show')->middleware('can:fixed-assets.view');
         Route::match(['put', 'patch'], 'fixed-assets/{asset}', [FixedAssetController::class, 'update'])->name('fixed-assets.update')->middleware('can:fixed-assets.update');

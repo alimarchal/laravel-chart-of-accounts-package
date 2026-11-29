@@ -4,6 +4,9 @@ All notable changes to `laravel-chart-of-accounts` will be documented in this fi
 
 ## [Unreleased]
 
+### Added
+- Fixed assets: undo a booked depreciation month (`FixedAssetService::undoDepreciation`, `POST fixed-assets/depreciation/undo` with `month=YYYY-MM`): the month's entry is reversed and its register rows removed, latest month first, so the register and the ledger stay in step and the month can be booked again (#233).
+
 ### Fixed
 - Payroll: a mid-month salary revision on the fixed or working day basis no longer overpays (the month's average salary is prorated by the days the basis counts); arrears are worked out on the days paid, so unpaid absence is not paid back; a loan cannot be settled while an instalment sits in a submitted or approved run; contributions on arrears respect the scheme's ceiling (#218).
 - Cash book, bank book and general ledger: from a start date the closing balance carries the balance before it, now also returned as `opening_balance` (#219).
