@@ -21,6 +21,7 @@ use Alimarchal\LaravelChartOfAccounts\Console\Commands\AccountingSeedCommand;
 use Alimarchal\LaravelChartOfAccounts\Console\Commands\AccountingSyncDatabaseObjectsCommand;
 use Alimarchal\LaravelChartOfAccounts\Console\Commands\AccountingUpdateCommand;
 use Alimarchal\LaravelChartOfAccounts\Console\Commands\AccountingVerifyCommand;
+use Alimarchal\LaravelChartOfAccounts\Console\Commands\AccountingVerifyLedgerCommand;
 use Alimarchal\LaravelChartOfAccounts\Console\Commands\AccountingWhatsAppCommand;
 use Alimarchal\LaravelChartOfAccounts\Contracts\WhatsAppGateway;
 use Alimarchal\LaravelChartOfAccounts\Events\AccountingEvent;
@@ -92,6 +93,7 @@ class LaravelChartOfAccountsServiceProvider extends ServiceProvider
                 AccountingSeedCommand::class,
                 AccountingSyncDatabaseObjectsCommand::class,
                 AccountingVerifyCommand::class,
+                AccountingVerifyLedgerCommand::class,
                 AccountingPruneExportsCommand::class,
                 AccountingChartTemplatesCommand::class,
                 AccountingRunRecurringCommand::class,

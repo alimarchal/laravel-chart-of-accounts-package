@@ -15,6 +15,7 @@ use Alimarchal\LaravelChartOfAccounts\Services\AttachmentService;
 use Alimarchal\LaravelChartOfAccounts\Services\BudgetService;
 use Alimarchal\LaravelChartOfAccounts\Services\FxRevaluationService;
 use Alimarchal\LaravelChartOfAccounts\Services\JournalApprovalService;
+use Alimarchal\LaravelChartOfAccounts\Services\LedgerChainService;
 use Alimarchal\LaravelChartOfAccounts\Services\VoucherNumberService;
 use Alimarchal\LaravelChartOfAccounts\Support\BaseAmounts;
 use Alimarchal\LaravelChartOfAccounts\Support\ControlAccounts;
@@ -81,6 +82,8 @@ class PostJournalEntryAction
 
                 throw $exception;
             }
+
+            app(LedgerChainService::class)->seal($entry);
 
             AccountingAuditLog::record($entry, 'JOURNAL_POSTED', ['status' => 'draft'], ['status' => 'posted', 'voucher_number' => $entry->voucher_number]);
 
