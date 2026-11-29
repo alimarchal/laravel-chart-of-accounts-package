@@ -2,20 +2,25 @@
 
 namespace Alimarchal\LaravelChartOfAccounts\Reports;
 
+use Alimarchal\LaravelChartOfAccounts\Models\ChartOfAccount;
 use Alimarchal\LaravelChartOfAccounts\Models\Company;
 use Alimarchal\LaravelChartOfAccounts\Support\CurrentCompany;
 use Alimarchal\LaravelChartOfAccounts\Support\Money;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 
 /**
  * Group reports: each company's report is produced exactly as it would be for that company, then
  * the rows are combined by account code with one column per company and a group total. All
- * companies share the base currency, so amounts add up directly. Intercompany balances are not
- * eliminated (post elimination entries in a consolidation company if you need them).
+ * companies share the base currency, so amounts add up directly. Accounts flagged as intercompany
+ * (due to / due from another company of the group, intercompany sales and purchases) are left out of the
+ * group figures and listed under `eliminations`, with the difference that remains when the two sides do
+ * not agree. The cash flow shows each company's cash accounts as they are (a transfer between two
+ * companies counts as cash out of one and cash in of the other).
  */
 class ConsolidatedReport
 {
-    public const REPORTS = ['trial-balance', 'balance-sheet', 'income-statement'];
+    public const REPORTS = ['trial-balance', 'balance-sheet', 'income-statement', 'cash-flow'];
 
     public function __construct(private readonly CurrentCompany $companies) {}
 
@@ -30,12 +35,15 @@ class ConsolidatedReport
 
         $includeZero = (bool) ($filters['include_zero'] ?? false);
 
-        if ($report === 'income-statement') {
+        if (in_array($report, ['income-statement', 'cash-flow'], true)) {
             // One date range for every company (the default range is the current company's fiscal year).
             [$from, $to] = app(IncomeStatementReport::class)->range($filters);
             $filters = ['date_from' => $from, 'date_to' => $to];
         } elseif ($report === 'balance-sheet') {
             $filters = ['as_of_date' => $filters['as_of_date'] ?? now()->toDateString()];
+        } elseif (! empty($filters['as_of_date'])) {
+            // The trial balance as of a date (all time without one).
+            $filters = ['as_of_date' => Carbon::parse($filters['as_of_date'])->toDateString()];
         } else {
             $filters = [];
         }
@@ -45,6 +53,21 @@ class ConsolidatedReport
         $perCompany = $companies->mapWithKeys(fn (Company $company) => [
             $company->code => $this->companies->runAs($company, fn () => $this->companyReport($report, $filters)),
         ]);
+
+        $eliminated = [];
+
+        foreach ($perCompany as $code => $result) {
+            foreach ($result['eliminated'] ?? [] as $row) {
+                $key = $row->account_code.'|'.mb_strtolower(trim((string) $row->account_name));
+                $eliminated[$key] ??= ['account_code' => $row->account_code, 'account_name' => $row->account_name, 'companies' => [], 'balance_cents' => 0];
+                $cents = $this->signed($row);
+                $eliminated[$key]['companies'][$code] = ($eliminated[$key]['companies'][$code] ?? 0) + $cents;
+                $eliminated[$key]['balance_cents'] += $cents;
+            }
+        }
+
+        ksort($eliminated, SORT_NATURAL);
+        $difference = array_sum(array_column($eliminated, 'balance_cents'));
 
         $rows = [];
 
@@ -92,6 +115,16 @@ class ConsolidatedReport
                 'companies' => $perCompany->map(fn (array $result) => $result['totals'])->all(),
                 'group' => $this->sumTotals($perCompany->pluck('totals')),
             ],
+            // Intercompany accounts left out of the group figures (debit-positive per company); a difference means the two sides do not agree.
+            'eliminations' => [
+                'rows' => array_values(array_map(fn (array $row): array => [
+                    'account_code' => $row['account_code'],
+                    'account_name' => $row['account_name'],
+                    'companies' => $perCompany->keys()->mapWithKeys(fn (string $code) => [$code => Money::fromCents($row['companies'][$code] ?? 0)])->all(),
+                    'balance' => Money::fromCents($row['balance_cents']),
+                ], $eliminated)),
+                'difference' => Money::fromCents($difference),
+            ],
             'filters' => $filters,
         ];
     }
@@ -102,31 +135,57 @@ class ConsolidatedReport
      */
     private function companyReport(string $report, array $filters): array
     {
+        // Intercompany accounts of this company: their balances are eliminated, not added to the group.
+        $flagged = ChartOfAccount::query()->where('is_intercompany', true)->pluck('account_code')->all();
+        $split = fn (Collection $rows): array => [$rows->reject(fn ($row) => in_array($row->account_code, $flagged, true))->values(), $rows->filter(fn ($row) => in_array($row->account_code, $flagged, true))->values()];
+        $money = fn (array $totals): array => array_map(fn ($value) => Money::fromCents(Money::toCents($value)), $totals);
+
         if ($report === 'trial-balance') {
             $tb = app(TrialBalanceReport::class);
-            $rows = $tb->rows();
-            $totals = $tb->totals($rows);
+            [$rows, $eliminated] = $split($tb->rows($filters));
 
-            return ['rows' => $rows, 'totals' => array_map(fn ($value) => Money::fromCents(Money::toCents($value)), $totals)];
+            return ['rows' => $rows, 'eliminated' => $eliminated, 'totals' => $money($tb->totals($rows))];
         }
 
         if ($report === 'balance-sheet') {
             $bs = app(BalanceSheetReport::class);
-            $rows = $bs->rows($filters);
-            $totals = $bs->totals($filters, $rows);
+            [$rows, $eliminated] = $split($bs->rows($filters));
 
-            return ['rows' => $rows, 'totals' => array_map(fn ($value) => Money::fromCents(Money::toCents($value)), $totals)];
+            return ['rows' => $rows, 'eliminated' => $eliminated, 'totals' => $money($bs->totals($filters, $rows))];
         }
 
-        $rows = app(IncomeStatementReport::class)->rows($filters);
+        if ($report === 'cash-flow') {
+            $cash = app(CashFlowReport::class);
+            $rows = $cash->rows($filters)->groupBy(fn ($row) => $row->account_code.'|'.$row->account_name)->map(fn (Collection $group): \stdClass => (object) [
+                'account_code' => $group->first()->account_code,
+                'account_name' => $group->first()->account_name,
+                'account_type' => 'Cash and bank',
+                'normal_balance' => 'debit',
+                'balance' => Money::fromCents($group->sum(fn ($row) => Money::toCents((string) $row->cash_in) - Money::toCents((string) $row->cash_out))),
+            ])->values();
+
+            return ['rows' => $rows, 'eliminated' => collect(), 'totals' => $money($cash->totals($filters))];
+        }
+
+        [$rows, $eliminated] = $split(app(IncomeStatementReport::class)->rows($filters));
         $revenue = $rows->where('type_code', 'INCOME')->sum(fn ($row) => Money::toCents((string) $row->total_credits) - Money::toCents((string) $row->total_debits));
         $expenses = $rows->where('type_code', '!=', 'INCOME')->sum(fn ($row) => Money::toCents((string) $row->total_debits) - Money::toCents((string) $row->total_credits));
 
-        return ['rows' => $rows, 'totals' => [
+        return ['rows' => $rows, 'eliminated' => $eliminated, 'totals' => [
             'revenue' => Money::fromCents($revenue),
             'expenses' => Money::fromCents($expenses),
             'net_income' => Money::fromCents($revenue - $expenses),
         ]];
+    }
+
+    /** The balance of a row as debit minus credit, in cents. */
+    private function signed(\stdClass $row): int
+    {
+        if (isset($row->total_debits, $row->total_credits)) {
+            return Money::toCents((string) $row->total_debits) - Money::toCents((string) $row->total_credits);
+        }
+
+        return Money::toCents((string) $row->balance) * ($row->normal_balance === 'credit' ? -1 : 1);
     }
 
     /**

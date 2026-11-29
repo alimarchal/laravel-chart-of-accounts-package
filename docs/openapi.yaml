@@ -5175,12 +5175,13 @@ paths:
         - trial-balance
         - balance-sheet
         - income-statement
+        - cash-flow
     get:
       tags:
       - Reports
       summary: Consolidated report
       operationId: consolidated_report
-      description: 'Companies share the base currency, so amounts add up directly. Intercompany balances are not eliminated.
+      description: 'Companies share the base currency, so amounts add up directly. Accounts flagged `is_intercompany` are left out of the group figures and listed under `eliminations` (with the difference that remains when the two sides disagree). The trial balance takes `as_of_date`; the cash flow lists the cash and bank accounts of each company.
 
 
         Permission: `reports.consolidated.view`.'
@@ -5242,6 +5243,8 @@ paths:
         - bank-book
         - cash-book
         - account-statement
+        - cost-center-income-statement
+        - equity-changes
         - statement-balance-sheet
         - statement-income-statement
         - statement-cash-flow
@@ -5343,6 +5346,8 @@ paths:
         - bank-book
         - cash-book
         - account-statement
+        - cost-center-income-statement
+        - equity-changes
         - statement-balance-sheet
         - statement-income-statement
         - statement-cash-flow
@@ -17168,6 +17173,28 @@ components:
               type: object
             group:
               type: object
+        eliminations:
+          type: object
+          description: Intercompany accounts left out of the group figures
+          properties:
+            rows:
+              type: array
+              items:
+                type: object
+                properties:
+                  account_code:
+                    type: string
+                  account_name:
+                    type: string
+                  companies:
+                    type: object
+                    additionalProperties:
+                      $ref: '#/components/schemas/Money'
+                    description: Debit-positive balance per company code
+                  balance:
+                    $ref: '#/components/schemas/Money'
+            difference:
+              $ref: '#/components/schemas/Money'
     ReportExport:
       type: object
       properties:
@@ -17186,6 +17213,8 @@ components:
           - bank-book
           - cash-book
           - account-statement
+          - cost-center-income-statement
+          - equity-changes
           - statement-balance-sheet
           - statement-income-statement
           - statement-cash-flow

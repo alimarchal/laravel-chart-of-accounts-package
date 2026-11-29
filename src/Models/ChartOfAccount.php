@@ -49,6 +49,7 @@ class ChartOfAccount extends AccountingModel
         'description',
         'is_group',
         'is_active',
+        'is_intercompany',
         'is_system',
         'metadata',
         'created_by',

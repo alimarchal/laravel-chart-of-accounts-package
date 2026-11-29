@@ -44,6 +44,8 @@ class ChartOfAccountService
             'description' => ['nullable', 'string'],
             'is_group' => ['sometimes', 'boolean'],
             'is_active' => ['sometimes', 'boolean'],
+            // Due to / due from another company of the group: eliminated in the consolidated reports.
+            'is_intercompany' => ['sometimes', 'boolean'],
             'control_type' => ['nullable', 'string', Rule::in(array_keys(ControlAccounts::types()))],
         ];
     }
@@ -56,7 +58,7 @@ class ChartOfAccountService
      */
     public function validated(Request $request, ?ChartOfAccount $record = null): array
     {
-        foreach (['is_group', 'is_active'] as $flag) {
+        foreach (['is_group', 'is_active', 'is_intercompany'] as $flag) {
             if ($request->has($flag)) {
                 $request->merge([$flag => $request->boolean($flag)]);
             }
