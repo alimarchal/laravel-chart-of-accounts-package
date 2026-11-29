@@ -6,6 +6,7 @@ All notable changes to `laravel-chart-of-accounts` will be documented in this fi
 
 ### Added
 - Fixed assets: undo a booked depreciation month (`FixedAssetService::undoDepreciation`, `POST fixed-assets/depreciation/undo` with `month=YYYY-MM`): the month's entry is reversed and its register rows removed, latest month first, so the register and the ledger stay in step and the month can be booked again (#233).
+- Tamper-evident ledger: every posted entry is sealed into a per-company SHA-256 hash chain (new migration: `chain_seq`, `previous_hash`, `entry_hash`; entries posted before it are not in the chain), and `accounting:verify-ledger` reports an entry changed, removed or posted outside the chain, with the head hash to keep outside the database (#237).
 - Reports: the statement of changes in equity (`GET reports/equity-changes`) and the income statement by cost centre (`GET reports/cost-center-income-statement`), both also exportable; the account statement export now carries the opening balance, a running balance and the closing balance, as the screen does (#235).
 - Auto-reversing accruals: a manual journal entry takes an `auto_reverse_on` date (after the entry date; API field, `JournalEntryService::create/update`); `accounting:run-auto-reversals`, scheduled daily with the recurring entries, posts the reversal on that day and reports one it cannot post (closed period …) for the next run (#234).
 
