@@ -54,6 +54,7 @@ use Illuminate\Support\Facades\DB;
  * @property int|null $created_by
  * @property bool $is_closing_entry
  * @property int|null $closes_period_id
+ * @property Carbon|null $auto_reverse_on
  * @property-read Collection<int, JournalEntryLine> $lines
  * @property-read AccountingPeriod|null $accountingPeriod
  * @property-read Currency $currency

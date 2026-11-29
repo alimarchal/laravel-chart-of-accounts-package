@@ -98,7 +98,7 @@
 |---|---|
 | PHP | 8.3 or newer (tested on 8.3 and 8.4) |
 | Laravel | 12, 13 (Laravel 11 and PHP 8.2 are no longer supported: Laravel 11 no longer gets security fixes) — **Laravel 14** (expected Q1 2027, PHP ≥ 8.4) is tracked in CI against its dev branch and will be supported on release |
-| Database | MySQL 8 · MariaDB 10.6+ · PostgreSQL 13+ · SQLite 3.35+ |
+| Database | MySQL 8.0 / 8.4 · MariaDB 10.6+ (10.11 and 11 in CI) · PostgreSQL 13+ (16, 18 and 19 in CI; **18 or 19 recommended**) · SQLite 3.35+ |
 | React UI | Laravel React starter kit — Inertia 3 (current kit) or Inertia 2 (small `app.tsx` addition, see Installation) |
 | Blade UI | Livewire 3 or 4 |
 | API auth | Laravel Sanctum (or any guard via `ACCOUNTING_API_MIDDLEWARE`) |
@@ -2446,6 +2446,7 @@ Integrity is enforced in layers:
 2. **Application** — `PostJournalEntryAction` checks, in exact cents: ≥ 2 lines, each line either debit or
    credit, active posting (non-group) accounts, account currency, debits = credits, open period (locked so a concurrent period close cannot interleave; concurrent postings do not block each other).
 3. **Database** — triggers reject any change to posted entries/lines (amounts, accounts, dates, status, deletes),
+   **posting an entry whose debits and credits differ** (or with fewer than two lines), lines that are not exactly one-sided,
    posting to group accounts, lines on another company's accounts and invalid account trees (see *Chart of accounts rules*);
    PostgreSQL also has CHECK constraints (one-sided lines, positive FX rates, single base currency).
 
@@ -2498,11 +2499,12 @@ imports, other apps on the same database): triggers on MySQL/MariaDB, PostgreSQL
 | Insert / update an account | the parent is not a group account of the same type and company; the move creates a cycle |
 | Update an account | it has journal lines and its type, normal balance or group flag changes; it is a group with children and becomes a posting account; its type changes away from its children's; it moves to another company |
 | Insert / update a journal line | the account belongs to another company than the entry |
-| Post a journal entry | a line uses a group account |
+| Post a journal entry | a line uses a group account; it has fewer than two lines; its debits differ from its credits (in the entry's currency, or in the base currency) |
+| Insert / update a journal line | it does not have exactly one side greater than zero (both, neither or a negative amount) |
 
 The account **code** is not locked at the database level (lines reference the account id, so history is
 kept); the application still locks it for used accounts. `php artisan migrate` adds the triggers to existing
-installs.
+installs; an install that is already migrated gets the newest ones (the balance check) with `php artisan accounting:sync-database-objects`.
 
 ### Seeding
 

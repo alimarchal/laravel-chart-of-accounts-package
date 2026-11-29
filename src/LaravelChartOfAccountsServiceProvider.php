@@ -262,7 +262,8 @@ class LaravelChartOfAccountsServiceProvider extends ServiceProvider
     private function isConstraintViolationOnPackageRoute(\Throwable $exception, Request $request): bool
     {
         if (! $exception instanceof QueryException
-            || ! in_array((string) $exception->getCode(), ['23000', '23503'], true)) {
+            // 23000 (MySQL, MariaDB, SQLite), 23503 (PostgreSQL) and 23001 (PostgreSQL 18 and later, for a RESTRICT key).
+            || ! in_array((string) $exception->getCode(), ['23000', '23503', '23001'], true)) {
             return false;
         }
 

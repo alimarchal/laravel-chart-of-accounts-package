@@ -57,7 +57,7 @@ class ConsolidatedReport
         $eliminated = [];
 
         foreach ($perCompany as $code => $result) {
-            foreach ($result['eliminated'] ?? [] as $row) {
+            foreach ($result['eliminated'] as $row) {
                 $key = $row->account_code.'|'.mb_strtolower(trim((string) $row->account_name));
                 $eliminated[$key] ??= ['account_code' => $row->account_code, 'account_name' => $row->account_name, 'companies' => [], 'balance_cents' => 0];
                 $cents = $this->signed($row);
@@ -131,7 +131,7 @@ class ConsolidatedReport
 
     /**
      * @param  array<string, mixed>  $filters
-     * @return array{rows: Collection<int, \stdClass>, totals: array<string, string>}
+     * @return array{rows: Collection<int, \stdClass>, eliminated: Collection<int, \stdClass>, totals: array<string, string>}
      */
     private function companyReport(string $report, array $filters): array
     {
@@ -156,13 +156,16 @@ class ConsolidatedReport
 
         if ($report === 'cash-flow') {
             $cash = app(CashFlowReport::class);
-            $rows = $cash->rows($filters)->groupBy(fn ($row) => $row->account_code.'|'.$row->account_name)->map(fn (Collection $group): \stdClass => (object) [
-                'account_code' => $group->first()->account_code,
-                'account_name' => $group->first()->account_name,
-                'account_type' => 'Cash and bank',
-                'normal_balance' => 'debit',
-                'balance' => Money::fromCents($group->sum(fn ($row) => Money::toCents((string) $row->cash_in) - Money::toCents((string) $row->cash_out))),
-            ])->values();
+            $rows = $cash->rows($filters)->groupBy(fn ($row) => $row->account_code.'|'.$row->account_name)->map(function (Collection $group): \stdClass {
+                $row = new \stdClass;
+                $row->account_code = $group->first()->account_code;
+                $row->account_name = $group->first()->account_name;
+                $row->account_type = 'Cash and bank';
+                $row->normal_balance = 'debit';
+                $row->balance = Money::fromCents($group->sum(fn ($line) => Money::toCents((string) $line->cash_in) - Money::toCents((string) $line->cash_out)));
+
+                return $row;
+            })->values();
 
             return ['rows' => $rows, 'eliminated' => collect(), 'totals' => $money($cash->totals($filters))];
         }
