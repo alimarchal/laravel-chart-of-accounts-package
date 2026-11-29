@@ -5,7 +5,7 @@ namespace Alimarchal\LaravelChartOfAccounts\Models;
 use Alimarchal\LaravelChartOfAccounts\Concerns\BelongsToCompany;
 
 /**
- * Something that is bought, kept and sold, valued at its moving average cost.
+ * Something that is bought, kept and sold, valued at its moving average cost or first in, first out.
  *
  * @property int $id
  * @property string $sku
@@ -17,6 +17,7 @@ use Alimarchal\LaravelChartOfAccounts\Concerns\BelongsToCompany;
  * @property int $cogs_account_id
  * @property string $on_hand_quantity all warehouses
  * @property string $on_hand_value all warehouses, base currency
+ * @property string $valuation_method average|fifo
  * @property bool $is_active
  */
 class InventoryItem extends AccountingModel
@@ -25,7 +26,7 @@ class InventoryItem extends AccountingModel
 
     protected $table = 'accounting_inventory_items';
 
-    protected $fillable = ['sku', 'name', 'unit', 'category', 'reorder_level', 'inventory_account_id', 'cogs_account_id', 'is_active'];
+    protected $fillable = ['sku', 'name', 'unit', 'category', 'reorder_level', 'inventory_account_id', 'cogs_account_id', 'valuation_method', 'is_active'];
 
     protected function casts(): array
     {

@@ -5,6 +5,7 @@ namespace Alimarchal\LaravelChartOfAccounts\Services;
 use Alimarchal\LaravelChartOfAccounts\Exceptions\AccountingException;
 use Alimarchal\LaravelChartOfAccounts\Models\AccountingAuditLog;
 use Alimarchal\LaravelChartOfAccounts\Models\InventoryItem;
+use Alimarchal\LaravelChartOfAccounts\Models\StockLayer;
 use Alimarchal\LaravelChartOfAccounts\Models\StockMovement;
 use Alimarchal\LaravelChartOfAccounts\Models\VoucherType;
 use Alimarchal\LaravelChartOfAccounts\Models\Warehouse;
@@ -57,6 +58,7 @@ class InventoryService
             'reorder_level' => ['nullable', 'numeric', 'min:0', 'max:999999999'],
             'inventory_account_id' => ['required', 'integer', $posting()],
             'cogs_account_id' => ['required', 'integer', $posting(), 'different:inventory_account_id'],
+            'valuation_method' => ['nullable', 'in:average,fifo'],
             'is_active' => ['nullable', 'boolean'],
         ])->validate();
     }
@@ -84,6 +86,10 @@ class InventoryService
                 if (isset($data[$field]) && (int) $data[$field] !== (int) $item->getAttribute($field)) {
                     throw new AccountingException('The accounts of an item cannot change once it has stock movements.');
                 }
+            }
+
+            if (isset($data['valuation_method']) && $data['valuation_method'] !== $item->valuation_method) {
+                throw new AccountingException('The valuation method of an item cannot change once it has stock movements.');
             }
         }
 
@@ -263,6 +269,39 @@ class InventoryService
         return ['ledger' => Money::fromCents($ledger), 'stock' => Money::fromCents($book), 'difference' => Money::fromCents($ledger - $book)];
     }
 
+    // -- stock moved by invoices and bills ------------------------------------------------------------------------
+
+    /**
+     * Stock leaving with a sale: valued at the item's cost (average or first in, first out) and booked to the item's cost of goods sold.
+     */
+    public function issueForDocument(int $itemId, int $warehouseId, string $quantity, string $date, string $reference, ?int $branchId = null): StockMovement
+    {
+        return DB::transaction(function () use ($itemId, $warehouseId, $quantity, $date, $reference, $branchId): StockMovement {
+            $item = InventoryItem::query()->whereKey($itemId)->lockForUpdate()->firstOrFail();
+            $data = ['warehouse_id' => $warehouseId, 'movement_date' => $date, 'reference' => $reference, 'notes' => "Sale {$reference}", 'branch_id' => $branchId];
+
+            return $this->issue($item, $data, $this->units($quantity), (int) $item->cogs_account_id, 'issue', "Cost of sales {$reference}");
+        });
+    }
+
+    /**
+     * Stock arriving with a purchase: the bill has booked the cost to the item's inventory account, so only the stock ledger (and the
+     * cost layer) is written, at the line's net amount.
+     */
+    public function receiveForDocument(int $itemId, int $warehouseId, string $quantity, int $valueCents, string $date, string $reference, int $entryId): StockMovement
+    {
+        return DB::transaction(function () use ($itemId, $warehouseId, $quantity, $valueCents, $date, $reference, $entryId): StockMovement {
+            $item = InventoryItem::query()->whereKey($itemId)->lockForUpdate()->firstOrFail();
+            $units = $this->units($quantity);
+            $cost = number_format($valueCents / 100 / ($units / self::SCALE), 4, '.', '');
+            $this->adjustItem($item, $units, $valueCents);
+            $movement = $this->record($item, ['warehouse_id' => $warehouseId, 'movement_date' => $date, 'reference' => $reference, 'notes' => "Purchase {$reference}"], 'receipt', $units, $cost, $valueCents, $entryId);
+            $this->addLayer($item, $movement, $units, $valueCents);
+
+            return $movement;
+        });
+    }
+
     // -- internals ---------------------------------------------------------------------------------------------
 
     /**
@@ -284,8 +323,10 @@ class InventoryService
             ['chart_of_account_id' => (int) $data['offset_account_id'], 'debit' => 0, 'credit' => Money::fromCents($valueCents)],
         ], $valueCents);
         $this->adjustItem($item, $units, $valueCents);
+        $movement = $this->record($item, $data, $type, $units, number_format((float) $cost, 4, '.', ''), $valueCents, $entry);
+        $this->addLayer($item, $movement, $units, $valueCents);
 
-        return $this->record($item, $data, $type, $units, number_format((float) $cost, 4, '.', ''), $valueCents, $entry);
+        return $movement;
     }
 
     /**
@@ -295,7 +336,9 @@ class InventoryService
     {
         $onHand = $this->units($item->on_hand_quantity);
         $this->assertStock($item->id, (int) $data['warehouse_id'], $units, $onHand, (string) $data['movement_date']);
-        $valueCents = $units === $onHand ? Money::toCents($item->on_hand_value) : (int) round(Money::toCents($item->on_hand_value) * $units / $onHand);
+        $valueCents = $item->valuation_method === 'fifo'
+            ? $this->consumeLayers($item, $units)
+            : ($units === $onHand ? Money::toCents($item->on_hand_value) : (int) round(Money::toCents($item->on_hand_value) * $units / $onHand));
         $unitCost = number_format($valueCents / 100 / ($units / self::SCALE), 4, '.', '');
         $entry = $this->book($data, $description, [
             ['chart_of_account_id' => $debitAccount, 'debit' => Money::fromCents($valueCents), 'credit' => 0, 'description' => $item->name],
@@ -334,6 +377,7 @@ class InventoryService
         return $this->journals->create([
             'voucher_type_id' => VoucherType::query()->where('code', VoucherType::DEFAULT_CODE)->value('id'),
             'origin_module' => self::ORIGIN,
+            ...(array_key_exists('branch_id', $data) ? ['branch_id' => $data['branch_id']] : []),
             'entry_date' => Carbon::parse($data['movement_date'])->toDateString(),
             'reference' => $data['reference'] ?? null,
             'description' => $description,
@@ -356,6 +400,46 @@ class InventoryService
         AccountingAuditLog::record($movement, 'STOCK_'.strtoupper($type), null, null, ['item' => $item->sku, 'quantity' => $movement->quantity, 'value' => $movement->value, 'journal_entry_id' => $entryId]);
 
         return $movement;
+    }
+
+    /** A first-in-first-out item keeps what is left of each receipt, so the oldest cost is issued first. */
+    private function addLayer(InventoryItem $item, StockMovement $movement, int $units, int $valueCents): void
+    {
+        if ($item->valuation_method !== 'fifo' || $units <= 0) {
+            return;
+        }
+
+        StockLayer::query()->create(['item_id' => $item->id, 'movement_id' => $movement->id, 'movement_date' => $movement->movement_date, 'remaining_quantity' => $this->quantity($units), 'remaining_value' => Money::fromCents($valueCents)]);
+    }
+
+    /**
+     * Take units from the oldest layers; the cost in cents of what was taken. A layer used up completely gives its whole remaining
+     * value, so no cent is lost or invented over the life of the stock.
+     */
+    private function consumeLayers(InventoryItem $item, int $units): int
+    {
+        $remaining = $units;
+        $value = 0;
+
+        foreach (StockLayer::query()->where('item_id', $item->id)->where('remaining_quantity', '>', 0)->orderBy('movement_date')->orderBy('id')->lockForUpdate()->get() as $layer) {
+            if ($remaining <= 0) {
+                break;
+            }
+
+            $layerUnits = $this->units($layer->remaining_quantity);
+            $layerValue = Money::toCents($layer->remaining_value);
+            $take = min($remaining, $layerUnits);
+            $cents = $take === $layerUnits ? $layerValue : (int) round($layerValue * $take / $layerUnits);
+            $layer->forceFill(['remaining_quantity' => $this->quantity($layerUnits - $take), 'remaining_value' => Money::fromCents($layerValue - $cents)])->save();
+            $remaining -= $take;
+            $value += $cents;
+        }
+
+        if ($remaining > 0) {
+            throw new AccountingException("The cost layers of {$item->sku} do not cover this issue.");
+        }
+
+        return $value;
     }
 
     private function adjustItem(InventoryItem $item, int $units, int $valueCents): void

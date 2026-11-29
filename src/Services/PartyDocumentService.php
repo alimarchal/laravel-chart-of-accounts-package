@@ -5,6 +5,7 @@ namespace Alimarchal\LaravelChartOfAccounts\Services;
 use Alimarchal\LaravelChartOfAccounts\Exceptions\AccountingException;
 use Alimarchal\LaravelChartOfAccounts\Models\AccountingAuditLog;
 use Alimarchal\LaravelChartOfAccounts\Models\ChartOfAccount;
+use Alimarchal\LaravelChartOfAccounts\Models\InventoryItem;
 use Alimarchal\LaravelChartOfAccounts\Models\JournalEntry;
 use Alimarchal\LaravelChartOfAccounts\Models\Party;
 use Alimarchal\LaravelChartOfAccounts\Models\PartyAllocation;
@@ -16,6 +17,7 @@ use Alimarchal\LaravelChartOfAccounts\Support\CurrentBranch;
 use Alimarchal\LaravelChartOfAccounts\Support\Money;
 use Alimarchal\LaravelChartOfAccounts\Support\TaxCalculator;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
@@ -60,6 +62,9 @@ class PartyDocumentService
             'lines.*.quantity' => ['nullable', 'numeric', 'gt:0', 'max:999999999'],
             'lines.*.unit_price' => ['required', 'numeric', 'min:0', 'max:999999999999'],
             'lines.*.tax_code_id' => ['nullable', 'integer', CompanyRule::exists('accounting_tax_codes', 'id')->where(fn ($query) => $query->where('is_active', true))],
+            // A stock line moves stock when the invoice (out) or bill (in) is posted.
+            'lines.*.item_id' => ['nullable', 'integer', CompanyRule::exists('accounting_inventory_items', 'id')->where(fn ($query) => $query->where('is_active', true))],
+            'lines.*.warehouse_id' => ['nullable', 'integer', 'required_with:lines.*.item_id', CompanyRule::exists('accounting_warehouses', 'id')->where(fn ($query) => $query->where('is_active', true))],
         ], [
             'lines.*.chart_of_account_id.exists' => 'Line :position: choose an active posting account (not a control account).',
         ])->validate();
@@ -97,11 +102,13 @@ class PartyDocumentService
         $sales = in_array($data['kind'], ['invoice', 'credit_note'], true);
         $expected = $sales ? 'output' : 'input';
         $codes = TaxCode::query()->whereIn('id', array_filter(array_column($data['lines'], 'tax_code_id')))->get()->keyBy('id');
+        $items = InventoryItem::query()->whereIn('id', array_filter(array_column($data['lines'], 'item_id')))->get()->keyBy('id');
         $lines = [];
         $subtotal = 0;
         $taxTotal = 0;
 
         foreach (array_values($data['lines']) as $index => $line) {
+            $this->assertStockLine($data['kind'], $index + 1, $line, $items);
             $quantity = (string) ($line['quantity'] ?? '1');
             $price = (string) $line['unit_price'];
             $cents = $this->cents($quantity, $price);
@@ -124,6 +131,8 @@ class PartyDocumentService
                 'description' => ($line['description'] ?? null) ?: null,
                 'chart_of_account_id' => (int) $line['chart_of_account_id'],
                 'cost_center_id' => ($line['cost_center_id'] ?? null) ?: null,
+                'item_id' => ($line['item_id'] ?? null) ?: null,
+                'warehouse_id' => ($line['warehouse_id'] ?? null) ?: null,
                 'quantity' => $quantity,
                 'unit_price' => $price,
                 'tax_code_id' => $code?->id,
@@ -233,6 +242,7 @@ class PartyDocumentService
             ]);
 
             $document->forceFill(['number' => $number, 'status' => 'posted', 'journal_entry_id' => $entry->id])->save();
+            $this->moveStock($document, $entry->id);
             AccountingAuditLog::record($document, 'PARTY_DOCUMENT_POSTED', null, ['number' => $number, 'total' => $document->total, 'journal_entry_id' => $entry->id]);
 
             return $document->refresh();
@@ -253,6 +263,10 @@ class PartyDocumentService
 
             if (PartyAllocation::query()->where('document_id', $document->id)->orWhere('credit_document_id', $document->id)->exists()) {
                 throw new AccountingException('The document has payments or credits applied: undo them first.');
+            }
+
+            if ($document->lines()->whereNotNull('item_id')->exists()) {
+                throw new AccountingException('This document moved stock, so it cannot be voided: put the stock back with a stock movement and correct the books with a credit or debit note.');
             }
 
             if ($document->journal_entry_id !== null) {
@@ -345,6 +359,45 @@ class PartyDocumentService
     {
         foreach ($lines as $line) {
             PartyDocumentLine::query()->create([...$line, 'document_id' => $document->id]);
+        }
+    }
+
+    /**
+     * A stock line belongs to an invoice (stock out) or a bill (stock in, booked to the item's inventory account).
+     *
+     * @param  array<string, mixed>  $line
+     * @param  Collection<int, InventoryItem>  $items
+     */
+    private function assertStockLine(string $kind, int $number, array $line, Collection $items): void
+    {
+        if (empty($line['item_id'])) {
+            return;
+        }
+
+        if (! in_array($kind, ['invoice', 'bill'], true)) {
+            throw new AccountingException("Line {$number}: stock moves with invoices and bills only; record a return as a stock movement.");
+        }
+
+        $item = $items->get((int) $line['item_id']);
+
+        if ($kind === 'bill' && $item !== null && (int) $line['chart_of_account_id'] !== (int) $item->inventory_account_id) {
+            throw new AccountingException("Line {$number}: a stock line of a bill is booked to the inventory account of {$item->sku}.");
+        }
+    }
+
+    /**
+     * The stock lines of a posted invoice leave the warehouse at cost (booked to cost of goods sold); those of a bill arrive at the
+     * line's net amount (already booked by the bill to the inventory account).
+     */
+    private function moveStock(PartyDocument $document, int $entryId): void
+    {
+        $inventory = app(InventoryService::class);
+        $date = ($document->opening_date ?? $document->issue_date)->toDateString();
+
+        foreach ($document->lines->whereNotNull('item_id') as $line) {
+            $document->kind === 'invoice'
+                ? $inventory->issueForDocument((int) $line->item_id, (int) $line->warehouse_id, (string) $line->quantity, $date, (string) $document->number, $document->branch_id)
+                : $inventory->receiveForDocument((int) $line->item_id, (int) $line->warehouse_id, (string) $line->quantity, Money::toCents($line->net_amount), $date, (string) $document->number, $entryId);
         }
     }
 
