@@ -15,6 +15,7 @@ use Alimarchal\LaravelChartOfAccounts\Console\Commands\AccountingPayrollRunComma
 use Alimarchal\LaravelChartOfAccounts\Console\Commands\AccountingPruneExportsCommand;
 use Alimarchal\LaravelChartOfAccounts\Console\Commands\AccountingRebuildSnapshotsCommand;
 use Alimarchal\LaravelChartOfAccounts\Console\Commands\AccountingRolesCommand;
+use Alimarchal\LaravelChartOfAccounts\Console\Commands\AccountingRunAutoReversalsCommand;
 use Alimarchal\LaravelChartOfAccounts\Console\Commands\AccountingRunRecurringCommand;
 use Alimarchal\LaravelChartOfAccounts\Console\Commands\AccountingSeedCommand;
 use Alimarchal\LaravelChartOfAccounts\Console\Commands\AccountingSyncDatabaseObjectsCommand;
@@ -94,6 +95,7 @@ class LaravelChartOfAccountsServiceProvider extends ServiceProvider
                 AccountingPruneExportsCommand::class,
                 AccountingChartTemplatesCommand::class,
                 AccountingRunRecurringCommand::class,
+                AccountingRunAutoReversalsCommand::class,
                 AccountingPayrollRunCommand::class,
                 AccountingCreateCompanyCommand::class,
                 AccountingHealthCheckCommand::class,
@@ -107,10 +109,11 @@ class LaravelChartOfAccountsServiceProvider extends ServiceProvider
                 AccountingWhatsAppCommand::class,
             ]);
 
-            // Daily, once the app's own scheduler runs (php artisan schedule:run): generate the due recurring entries.
+            // Daily, once the app's own scheduler runs (php artisan schedule:run): generate the due recurring entries and reverse the accruals that are due.
             $this->callAfterResolving(Schedule::class, function (Schedule $schedule): void {
                 if (config('accounting.recurring.schedule', true)) {
                     $schedule->command('accounting:run-recurring')->dailyAt((string) config('accounting.recurring.time', '02:00'))->withoutOverlapping()->onOneServer();
+                    $schedule->command('accounting:run-auto-reversals')->dailyAt((string) config('accounting.recurring.time', '02:00'))->withoutOverlapping()->onOneServer();
                 }
 
                 if (config('accounting.payroll.auto_run.enabled', false)) {

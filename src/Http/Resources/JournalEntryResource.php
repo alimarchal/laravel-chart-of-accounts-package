@@ -27,6 +27,7 @@ class JournalEntryResource extends JsonResource
             'voucher_type_id' => $this->voucher_type_id,
             'voucher_type' => $this->whenLoaded('voucherType', fn () => $this->voucherType?->only(['id', 'code', 'name'])),
             'entry_date' => $this->entry_date->toDateString(),
+            'auto_reverse_on' => $this->auto_reverse_on?->toDateString(),
             'reference' => $this->reference,
             'source_document' => $this->source_document_number === null && $this->sourceable_type === null ? null : [
                 'type' => $this->source_document_type,

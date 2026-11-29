@@ -12,6 +12,7 @@ use Alimarchal\LaravelChartOfAccounts\Models\JournalEntry;
 use Alimarchal\LaravelChartOfAccounts\Support\CurrentBranch;
 use DateTimeInterface;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 
@@ -34,6 +35,7 @@ class JournalEntryService
                 'origin_module' => $data['origin_module'] ?? null,
                 'is_closing_entry' => (bool) ($data['is_closing_entry'] ?? false),
                 'closes_period_id' => $data['closes_period_id'] ?? null,
+                'auto_reverse_on' => $this->autoReverseOn($data),
                 'entry_date' => $data['entry_date'],
                 'currency_id' => $currencyId,
                 'fx_rate_to_base' => $rate,
@@ -97,6 +99,7 @@ class JournalEntryService
                 'branch_id' => array_key_exists('branch_id', $data) ? CurrentBranch::resolve($data['branch_id']) : $journalEntry->branch_id,
                 'voucher_type_id' => array_key_exists('voucher_type_id', $data) ? $data['voucher_type_id'] : $journalEntry->voucher_type_id,
                 'entry_date' => $data['entry_date'],
+                'auto_reverse_on' => array_key_exists('auto_reverse_on', $data) ? $this->autoReverseOn($data) : $journalEntry->auto_reverse_on,
                 'currency_id' => $currencyId,
                 'fx_rate_to_base' => $rate,
                 'reference' => $data['reference'] ?? null,
@@ -218,6 +221,60 @@ class JournalEntryService
         }
 
         return $this->reverse($journalEntry, $description, $reversalDate);
+    }
+
+    /**
+     * The day an accrual reverses by itself (the scheduler posts the reversal, like a recurring entry): after the entry's own date.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private function autoReverseOn(array $data): ?string
+    {
+        if (empty($data['auto_reverse_on'])) {
+            return null;
+        }
+
+        $on = Carbon::parse($data['auto_reverse_on'])->toDateString();
+
+        if ($on <= Carbon::parse($data['entry_date'])->toDateString()) {
+            throw new AccountingException('The auto-reverse date must be after the entry date.');
+        }
+
+        if (! empty($data['is_closing_entry']) || ! empty($data['origin_module'])) {
+            throw new AccountingException('Only a manual journal entry can reverse itself automatically.');
+        }
+
+        return $on;
+    }
+
+    /**
+     * Post the reversal of every accrual whose auto-reverse date has come (dated on that day, so it falls in the period it was meant
+     * for). One that cannot be reversed (closed period …) is reported and left for the next run; the others go on.
+     *
+     * @return list<array{entry: JournalEntry, status: string, error: string|null}>
+     */
+    public function runDueAutoReversals(?DateTimeInterface $asOf = null): array
+    {
+        $results = [];
+        $due = JournalEntry::query()
+            ->where('status', 'posted')
+            ->whereNotNull('auto_reverse_on')
+            ->whereDate('auto_reverse_on', '<=', Carbon::parse($asOf ?? now())->toDateString())
+            ->whereNull('reversed_by_entry_id')
+            ->whereNull('reverses_entry_id')
+            ->orderBy('auto_reverse_on')->orderBy('id')
+            ->get();
+
+        foreach ($due as $entry) {
+            try {
+                $this->reverse($entry, 'Auto-reversal of '.($entry->voucher_number ?? 'journal entry #'.$entry->id), $entry->auto_reverse_on->toDateString());
+                $results[] = ['entry' => $entry, 'status' => 'reversed', 'error' => null];
+            } catch (AccountingException $exception) {
+                $results[] = ['entry' => $entry, 'status' => 'failed', 'error' => $exception->getMessage()];
+            }
+        }
+
+        return $results;
     }
 
     public function reverse(JournalEntry $journalEntry, ?string $description = null, DateTimeInterface|string|null $reversalDate = null): JournalEntry
