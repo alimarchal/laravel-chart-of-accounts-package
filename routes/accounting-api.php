@@ -489,6 +489,14 @@ Route::middleware($apiMiddleware)
                     ->middleware("can:reports.{$uri}.view");
             }
 
+            // By cost centre, and the changes in equity: the income statement's and the balance sheet's permissions.
+            Route::get('cost-center-income-statement', [ReportApiController::class, 'costCenterIncomeStatement'])
+                ->name('cost-center-income-statement')
+                ->middleware('can:reports.income-statement.view');
+            Route::get('equity-changes', [ReportApiController::class, 'equityChanges'])
+                ->name('equity-changes')
+                ->middleware('can:reports.balance-sheet.view');
+
             // Branches side by side: the income statement's permission, and only when branches are on.
             Route::get('branch-comparison', [ReportApiController::class, 'branchComparison'])
                 ->name('branch-comparison')

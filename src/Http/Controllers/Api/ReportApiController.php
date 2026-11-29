@@ -12,6 +12,8 @@ use Alimarchal\LaravelChartOfAccounts\Reports\BankBookReport;
 use Alimarchal\LaravelChartOfAccounts\Reports\BranchComparisonReport;
 use Alimarchal\LaravelChartOfAccounts\Reports\CashBookReport;
 use Alimarchal\LaravelChartOfAccounts\Reports\CashFlowReport;
+use Alimarchal\LaravelChartOfAccounts\Reports\CostCenterIncomeStatementReport;
+use Alimarchal\LaravelChartOfAccounts\Reports\EquityChangesReport;
 use Alimarchal\LaravelChartOfAccounts\Reports\GeneralLedgerReport;
 use Alimarchal\LaravelChartOfAccounts\Reports\IncomeStatementReport;
 use Alimarchal\LaravelChartOfAccounts\Reports\TrialBalanceReport;
@@ -71,6 +73,31 @@ class ReportApiController extends Controller
             'date_from' => $from,
             'date_to' => $to,
         ]);
+    }
+
+    public function costCenterIncomeStatement(Request $request, CostCenterIncomeStatementReport $report): JsonResponse
+    {
+        $filters = $this->dateRange($request);
+        [$from, $to] = app(IncomeStatementReport::class)->range($filters);
+        $rows = $report->rows($filters);
+
+        return response()->json([
+            'data' => $rows,
+            'totals' => [
+                'revenue' => Money::fromCents($rows->sum(fn ($row) => Money::toCents($row['revenue']))),
+                'expenses' => Money::fromCents($rows->sum(fn ($row) => Money::toCents($row['expenses']))),
+                'net_income' => Money::fromCents($rows->sum(fn ($row) => Money::toCents($row['net_income']))),
+            ],
+            'date_from' => $from,
+            'date_to' => $to,
+        ]);
+    }
+
+    public function equityChanges(Request $request, EquityChangesReport $report): JsonResponse
+    {
+        $result = $report->build($this->dateRange($request));
+
+        return response()->json(['data' => $result['rows'], 'totals' => $result['totals'], 'date_from' => $result['date_from'], 'date_to' => $result['date_to']]);
     }
 
     public function branchComparison(Request $request, BranchComparisonReport $report): JsonResponse

@@ -4091,6 +4091,80 @@ paths:
           format: date
       - $ref: '#/components/parameters/Company'
       - $ref: '#/components/parameters/Company'
+  /reports/cost-center-income-statement:
+    get:
+      tags:
+      - Reports
+      summary: Income statement by cost centre
+      operationId: report_cost_center_income_statement
+      description: 'Revenue, expenses and net_income of each cost centre (lines with none are one row, cost_center_id null) for the dates of the income statement; revenue and expenses are told apart by account type, so contra income reduces revenue. Totals are returned.
+
+
+        Permission: `reports.income-statement.view`.'
+      responses:
+        '200':
+          description: Income statement by cost centre
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportRows'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+      parameters:
+      - name: date_from
+        in: query
+        schema:
+          type: string
+          format: date
+      - name: date_to
+        in: query
+        schema:
+          type: string
+          format: date
+      - $ref: '#/components/parameters/Company'
+  /reports/equity-changes:
+    get:
+      tags:
+      - Reports
+      summary: Statement of changes in equity
+      operationId: report_equity_changes
+      description: 'Per equity account: opening, other movements (contributions, drawings, the year-end transfer) and closing, plus one row for the profit not yet closed to equity (opening, profit of the period, transfer out). The total closing equals the balance sheet equity. Balances are credit-positive; totals are returned.
+
+
+        Permission: `reports.balance-sheet.view`.'
+      responses:
+        '200':
+          description: Statement of changes in equity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportRows'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+      parameters:
+      - name: date_from
+        in: query
+        schema:
+          type: string
+          format: date
+      - name: date_to
+        in: query
+        schema:
+          type: string
+          format: date
+      - $ref: '#/components/parameters/Company'
   /reports/general-ledger:
     get:
       tags:

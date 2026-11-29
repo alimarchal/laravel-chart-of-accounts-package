@@ -11,6 +11,7 @@ use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\LazyCollection;
 
 class AccountStatementReport
 {
@@ -38,6 +39,47 @@ class AccountStatementReport
             ->orderBy('entry_date')
             ->orderBy('journal_entry_id')
             ->orderBy('line_no');
+    }
+
+    /**
+     * The statement as export rows: an opening balance row, every posted line with its running balance, a closing balance row (the
+     * balances follow the account's normal side, as on the screen). Without a known account it is the plain ledger lines.
+     *
+     * @param  array<string, mixed>  $filters  account_id | account_code, date_from, date_to
+     * @return Builder|LazyCollection<int, array<string, mixed>>
+     */
+    public function exportRows(array $filters = []): Builder|LazyCollection
+    {
+        $account = ChartOfAccount::query()
+            ->when($filters['account_id'] ?? null, fn ($query, $id) => $query->whereKey($id), fn ($query) => $query->when($filters['account_code'] ?? null, fn ($inner, $code) => $inner->where('account_code', $code), fn ($inner) => $inner->whereRaw('1 = 0')))
+            ->first();
+
+        if ($account === null) {
+            return $this->query($filters);
+        }
+
+        $from = $filters['date_from'] ?? null;
+        $to = $filters['date_to'] ?? null;
+        $sign = $account->normal_balance === 'credit' ? -1 : 1;
+
+        return LazyCollection::make(function () use ($filters, $account, $from, $to, $sign) {
+            $lines = $this->query([...$filters, 'account_id' => $account->id, 'account_code' => null]);
+            $balance = $from ? Money::toCents($this->query(['account_id' => $account->id])->where('entry_date', '<', $from)->selectRaw('COALESCE(SUM(base_debit) - SUM(base_credit), 0) as net')->reorder()->value('net')) : 0;
+            $row = fn (?string $date, string $description, ?string $debit, ?string $credit, int $running, array $more = []) => [
+                'entry_date' => $date, 'reference' => $more['reference'] ?? null, 'description' => $description, 'cost_center' => $more['cost_center'] ?? null,
+                'debit' => $debit, 'credit' => $credit, 'balance' => Money::fromCents($sign * $running),
+            ];
+
+            yield $row($from, 'Opening balance', null, null, $balance);
+
+            foreach ($lines->cursor() as $line) {
+                $balance += Money::toCents((string) $line->base_debit) - Money::toCents((string) $line->base_credit);
+
+                yield $row(substr((string) $line->entry_date, 0, 10), (string) ($line->line_description ?: $line->journal_description), Money::fromCents(Money::toCents((string) $line->base_debit)), Money::fromCents(Money::toCents((string) $line->base_credit)), $balance, ['reference' => $line->reference, 'cost_center' => $line->cost_center_code]);
+            }
+
+            yield $row($to, 'Closing balance', null, null, $balance);
+        });
     }
 
     /**

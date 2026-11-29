@@ -27,7 +27,7 @@ class ReportCatalog
     public function names(): array
     {
         return ['general-ledger', 'trial-balance', 'balance-sheet', 'income-statement', 'cash-flow', 'aged-receivables',
-            'aged-payables', 'bank-book', 'cash-book', 'account-statement', ...array_keys(self::STATEMENTS)];
+            'aged-payables', 'bank-book', 'cash-book', 'account-statement', 'cost-center-income-statement', 'equity-changes', ...array_keys(self::STATEMENTS)];
     }
 
     /**
@@ -55,7 +55,9 @@ class ReportCatalog
             'aged-payables' => ['reports.aged-payables.view', fn () => app(AgedPayablesReport::class)->rows(is_string($input['as_of_date'] ?? null) ? $input['as_of_date'] : '')],
             'bank-book' => ['reports.bank-book.view', fn () => app(BankBookReport::class)->query($only(['date_from', 'date_to', 'account_id', 'bank_account_id', 'status']))],
             'cash-book' => ['reports.cash-book.view', fn () => app(CashBookReport::class)->query($ledger)],
-            'account-statement' => ['reports.account-statement.view', fn () => app(AccountStatementReport::class)->query($only(['account_id', 'account_code', 'date_from', 'date_to']))],
+            'account-statement' => ['reports.account-statement.view', fn () => app(AccountStatementReport::class)->exportRows($only(['account_id', 'account_code', 'date_from', 'date_to']))],
+            'cost-center-income-statement' => ['reports.income-statement.view', fn () => app(CostCenterIncomeStatementReport::class)->rows($only(['date_from', 'date_to']))],
+            'equity-changes' => ['reports.balance-sheet.view', fn () => app(EquityChangesReport::class)->rows($only(['date_from', 'date_to']))],
             default => isset(self::STATEMENTS[$report]) ? ['reports.financial-statements.view', fn () => $this->statementRows($report, $input)] : null,
         };
 
