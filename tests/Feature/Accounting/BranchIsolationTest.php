@@ -5,6 +5,7 @@ use Alimarchal\LaravelChartOfAccounts\Actions\CloseFiscalYearAction;
 use Alimarchal\LaravelChartOfAccounts\Actions\ReopenAccountingPeriodAction;
 use Alimarchal\LaravelChartOfAccounts\Database\Seeders\AccountingDatabaseSeeder;
 use Alimarchal\LaravelChartOfAccounts\Exceptions\AccountingException;
+use Alimarchal\LaravelChartOfAccounts\Models\AccountingAuditLog;
 use Alimarchal\LaravelChartOfAccounts\Models\AccountingPeriod;
 use Alimarchal\LaravelChartOfAccounts\Models\Branch;
 use Alimarchal\LaravelChartOfAccounts\Services\AccountingPeriodService;
@@ -71,4 +72,20 @@ it('does not reopen a closed year without reversing its closing entry', function
 
     $this->actingAs($this->admin);
     expect(app(ReopenAccountingPeriodAction::class)->execute($closed, 'Correction')->status)->toBe('open');
+});
+
+it('shows a user of one branch only the audit trail of that branch and of the shared setup', function (): void {
+    $theirs = ($this->book)($this->lahore, amount: 777);
+    $own = ($this->book)($this->karachi);
+    $companyWide = ($this->book)(null, amount: 888);
+
+    $entries = fn () => AccountingAuditLog::query()->where('table_name', 'accounting_journal_entries')->distinct()->pluck('record_id')->map(fn ($id) => (int) $id)->sort()->values()->all();
+    $lines = fn () => AccountingAuditLog::query()->where('table_name', 'accounting_journal_entry_lines')->distinct()->count('record_id');
+
+    expect($entries())->toBe([$theirs->id, $own->id, $companyWide->id])->and($lines())->toBe(6);
+
+    $this->actingAs($this->clerk);
+    expect($entries())->toBe([$own->id])->and($lines())->toBe(2)
+        ->and(AccountingAuditLog::query()->where('table_name', 'accounting_chart_of_accounts')->exists())->toBeTrue()
+        ->and(AccountingAuditLog::query()->where('table_name', 'accounting_periods')->exists())->toBeFalse();
 });
