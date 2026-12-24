@@ -37,6 +37,7 @@ All notable changes to `laravel-chart-of-accounts` will be documented in this fi
 - Audit log: a user who works in some branches only sees the trail of the records of these branches and of the shared setup, not the values of other branches.
 - Balance snapshots (screens and API) are the balances of the whole company: a user who works in some branches only no longer sees them.
 - Reconciliations, bank statements and their lines follow the branch of their bank account: a user who works in some branches only no longer sees or changes those of another branch.
+- Branches: `accounting.branches.require_assignment` (`ACCOUNTING_BRANCHES_REQUIRE_ASSIGNMENT`, off by default): a user with no branch assigned works in none instead of all, so revoking someone's last branch does not give them every branch.
 
 ## [3.0.0] - 2026-11-09
 

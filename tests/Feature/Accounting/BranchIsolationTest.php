@@ -128,3 +128,24 @@ it('hides the reconciliations and statements of a bank account of another branch
     $this->get('/accounting/reconciliations/'.$made['theirs']->id)->assertNotFound();
     $this->get('/accounting/reconciliations/'.$made['own']->id)->assertOk();
 });
+
+it('can require a branch assignment: a user without one then sees nothing instead of everything', function (): void {
+    ($this->book)($this->lahore);
+    $this->branches->revoke($this->karachi, $this->clerk);
+    Sanctum::actingAs($this->clerk);
+
+    // Default, as documented: no assignment means every branch.
+    $this->getJson(ISO_API.'/journal-entries')->assertOk()->assertJsonCount(1, 'data');
+
+    config(['accounting.branches.require_assignment' => true]);
+    CurrentBranch::flush();
+
+    $this->getJson(ISO_API.'/journal-entries')->assertOk()->assertJsonCount(0, 'data');
+    $this->getJson(ISO_API.'/reports/trial-balance')->assertOk()->assertJsonPath('totals.total_debit', 0);
+    $this->getJson(ISO_API.'/journal-entries', ['X-Branch' => 'LHR'])->assertForbidden();
+    expect(CurrentBranch::options())->toBe([])->and(fn () => ($this->book)(null))->toThrow(AccountingException::class);
+
+    // Head office roles keep the whole company.
+    Sanctum::actingAs($this->admin);
+    $this->getJson(ISO_API.'/journal-entries')->assertOk()->assertJsonCount(1, 'data');
+});

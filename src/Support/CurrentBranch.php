@@ -13,7 +13,8 @@ use Illuminate\Support\Facades\DB;
  * The branch of the company that the current request works in. Off (accounting.branches.enabled) nothing happens at all.
  *
  * Two different things, kept apart on purpose:
- *   access     a user assigned to branches works in those only; a user with no assignment (and a super-admin) in all of them.
+ *   access     a user assigned to branches works in those only; a user with no assignment (and a super-admin) in all of them, unless
+ *              accounting.branches.require_assignment is on: then a user with no assignment works in none.
  *              This is enforced on every read and write (BranchScope), whatever the user selected.
  *   selection  the "working branch": the web UI keeps it in the session, the API takes it from the X-Branch header (id or code).
  *              It sets the branch of what you create and limits lists and reports to that branch; none selected = all your branches.
@@ -74,7 +75,8 @@ final class CurrentBranch
                 ->where('b.company_id', app(CurrentCompany::class)->id())
                 ->pluck('b.id')->map(fn ($id) => (int) $id)->all();
 
-            return $ids === [] ? null : $ids;                       // nothing assigned = every branch
+            // Nothing assigned = every branch, or none with accounting.branches.require_assignment.
+            return $ids === [] && ! config('accounting.branches.require_assignment', false) ? null : $ids;
         })();
     }
 
