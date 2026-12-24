@@ -39,6 +39,7 @@ All notable changes to `laravel-chart-of-accounts` will be documented in this fi
 - Reconciliations, bank statements and their lines follow the branch of their bank account: a user who works in some branches only no longer sees or changes those of another branch.
 - Branches: `accounting.branches.require_assignment` (`ACCOUNTING_BRANCHES_REQUIRE_ASSIGNMENT`, off by default): a user with no branch assigned works in none instead of all, so revoking someone's last branch does not give them every branch.
 - Journal list, dashboard and financial statements: new indexes on company (and branch) with the entry date, and date filters that can use them on MySQL and MariaDB (new migration). With 200,000 entries a page of the list no longer sorts the whole journal.
+- Trial balance of a period or of a branch: the movements are summed from the entries in range instead of joining the chart to every line ever posted (one month out of 200,000 entries: 4.6 s down to 0.1 s on MariaDB 10.11).
 
 ## [3.0.0] - 2026-11-09
 

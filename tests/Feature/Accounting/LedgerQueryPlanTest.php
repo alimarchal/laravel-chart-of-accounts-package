@@ -1,6 +1,7 @@
 <?php
 
 use Alimarchal\LaravelChartOfAccounts\Database\Seeders\AccountingDatabaseSeeder;
+use Alimarchal\LaravelChartOfAccounts\Reports\TrialBalanceReport;
 use Alimarchal\LaravelChartOfAccounts\Tests\Fixtures\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -42,3 +43,20 @@ it('compares the entry date itself in the list filters, so its index can be used
     expect($list)->not->toMatch('/date\(|strftime|::date/')
         ->and($response->getContent())->toContain((string) $inside->voucher_number);
 })->with(['/api/v1/accounting/journal-entries', '/accounting/journal-entries'])->skip(fn () => now()->dayOfYear === 1);
+
+it('reads only the entries of the period for the trial balance of a period', function (): void {
+    journal(['1101' => 10, '4101' => -10], now()->startOfYear()->toDateString());
+    journal(['1101' => 25, '4101' => -25], now()->toDateString());
+    $filters = ['date_from' => now()->toDateString(), 'as_of_date' => now()->toDateString()];
+    $rows = null;
+
+    $sql = ($this->sql)(function () use (&$rows, $filters): void {
+        $rows = (new TrialBalanceReport)->rows($filters);
+    });
+
+    // The movements are summed from the entries in range before the chart is joined, not from every line ever posted.
+    expect($sql)->toMatch('/left join \(select .*accounting_journal_entries.*group by/')
+        ->and((float) $rows->firstWhere('account_code', '1101')->total_debits)->toBe(25.0)
+        ->and((float) $rows->firstWhere('account_code', '4101')->balance)->toBe(25.0)
+        ->and($rows->firstWhere('account_code', '5102'))->not->toBeNull();
+})->skip(fn () => now()->dayOfYear === 1);
