@@ -26,6 +26,7 @@ class JournalEntryService
         $data['lines'] = app(TaxService::class)->expand($data['lines'], (string) $data['entry_date']);
         $this->assertAccountsInCompany($data['lines']);
 
+        // Three attempts, as posting: only the outermost transaction can be retried, so posting's own retry does not help here.
         return DB::transaction(function () use ($data): JournalEntry {
             [$currencyId, $rate] = $this->currencyAndRate($data);
 
@@ -68,7 +69,7 @@ class JournalEntryService
             }
 
             return $journalEntry->refresh()->load(['lines.account', 'currency', 'accountingPeriod', 'voucherType']);
-        });
+        }, 3);
     }
 
     /**
@@ -150,7 +151,7 @@ class JournalEntryService
             }
 
             return $journalEntry->refresh()->load(['lines.account', 'lines.costCenter', 'currency', 'accountingPeriod', 'voucherType']);
-        });
+        }, 3);
     }
 
     /**

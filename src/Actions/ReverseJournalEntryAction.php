@@ -94,6 +94,6 @@ class ReverseJournalEntryAction
             event(new JournalEntryReversed($entry->refresh(), $postedReversal));
 
             return $postedReversal;
-        });
+        }, 3);
     }
 }
