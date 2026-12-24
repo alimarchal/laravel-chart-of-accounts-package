@@ -12,8 +12,11 @@ use Alimarchal\LaravelChartOfAccounts\Models\BankAccount;
 use Alimarchal\LaravelChartOfAccounts\Models\BankStatement;
 use Alimarchal\LaravelChartOfAccounts\Models\Branch;
 use Alimarchal\LaravelChartOfAccounts\Models\Reconciliation;
+use Alimarchal\LaravelChartOfAccounts\Reports\TrialBalanceReport;
 use Alimarchal\LaravelChartOfAccounts\Services\AccountingPeriodService;
 use Alimarchal\LaravelChartOfAccounts\Services\BranchService;
+use Alimarchal\LaravelChartOfAccounts\Services\ChartOfAccountService;
+use Alimarchal\LaravelChartOfAccounts\Services\ChartRestructureService;
 use Alimarchal\LaravelChartOfAccounts\Services\JournalEntryService;
 use Alimarchal\LaravelChartOfAccounts\Services\PeriodCloseChecklist;
 use Alimarchal\LaravelChartOfAccounts\Support\CurrentBranch;
@@ -148,4 +151,34 @@ it('can require a branch assignment: a user without one then sees nothing instea
     // Head office roles keep the whole company.
     Sanctum::actingAs($this->admin);
     $this->getJson(ISO_API.'/journal-entries')->assertOk()->assertJsonCount(1, 'data');
+});
+
+it('moves the balance of a merged account inside each branch, and only for a user who works in all of them', function (): void {
+    $source = app(ChartOfAccountService::class)->create([
+        'parent_id' => account('4101')->parent_id, 'account_type_id' => account('4101')->account_type_id, 'currency_id' => account('4101')->currency_id,
+        'account_code' => '4198', 'account_name' => 'Tuition (old)', 'normal_balance' => 'credit', 'is_group' => false, 'is_active' => true,
+    ]);
+
+    foreach ([[$this->lahore, 100], [$this->karachi, 40]] as [$branch, $amount]) {
+        app(JournalEntryService::class)->create([
+            'branch_id' => $branch->id, 'entry_date' => now()->toDateString(), 'auto_post' => true,
+            'lines' => [['chart_of_account_id' => account('1101')->id, 'debit' => $amount], ['chart_of_account_id' => $source->id, 'credit' => $amount]],
+        ]);
+    }
+
+    $this->actingAs($this->clerk);
+    expect(fn () => app(ChartRestructureService::class)->merge($source, account('4101')))->toThrow(AccountingException::class, 'access to this branch')
+        ->and($source->fresh()->is_active)->toBeTrue();
+
+    $this->actingAs($this->admin);
+    app(ChartRestructureService::class)->merge($source, account('4101'));
+
+    foreach ([[$this->lahore, 100.0], [$this->karachi, 40.0]] as [$branch, $amount]) {
+        CurrentBranch::set($branch);
+        $rows = (new TrialBalanceReport)->rows();
+        CurrentBranch::flush();
+
+        expect((float) ($rows->firstWhere('account_code', '4198')->balance ?? 0))->toBe(0.0)
+            ->and((float) $rows->firstWhere('account_code', '4101')->balance)->toBe($amount);
+    }
 });

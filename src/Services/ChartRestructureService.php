@@ -13,6 +13,7 @@ use Alimarchal\LaravelChartOfAccounts\Models\Currency;
 use Alimarchal\LaravelChartOfAccounts\Models\JournalEntry;
 use Alimarchal\LaravelChartOfAccounts\Models\JournalEntryLine;
 use Alimarchal\LaravelChartOfAccounts\Support\AccountRoles;
+use Alimarchal\LaravelChartOfAccounts\Support\BranchScope;
 use Alimarchal\LaravelChartOfAccounts\Support\Money;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
@@ -179,7 +180,7 @@ class ChartRestructureService
             $problems[] = 'An account cannot be merged into one of its own sub-accounts.';
         }
 
-        $pending = JournalEntry::query()->where('status', 'draft')->where('approval_status', 'pending')
+        $pending = JournalEntry::query()->withoutGlobalScope(BranchScope::class)->where('status', 'draft')->where('approval_status', 'pending')
             ->whereHas('lines', fn ($lines) => $lines->where('chart_of_account_id', $source->id))->pluck('id');
 
         if ($pending->isNotEmpty()) {
@@ -217,7 +218,7 @@ class ChartRestructureService
             'transfers' => $transfers,
             'balance' => Money::fromCents($balances->sum('cents')),
             'draft_lines' => JournalEntryLine::query()->where('chart_of_account_id', $source->id)
-                ->whereHas('journalEntry', fn ($entries) => $entries->where('status', 'draft'))->count(),
+                ->whereHas('journalEntry', fn ($entries) => $entries->withoutGlobalScope(BranchScope::class)->where('status', 'draft'))->count(),
             'children' => $source->children()->orderBy('account_code')->pluck('account_code')->all(),
             'bank_accounts' => BankAccount::query()->where('chart_of_account_id', $source->id)->pluck('account_name')->map(fn ($name) => (string) $name)->all(),
             'problems' => $problems,
@@ -243,17 +244,17 @@ class ChartRestructureService
             $transferDate = $date ?? now()->toDateString();
 
             // The transfer moves the whole balance, so it cannot be dated before activity it would carry into the past.
-            $lastPosting = JournalEntry::query()->where('status', 'posted')->whereHas('lines', fn ($lines) => $lines->where('chart_of_account_id', $source->id))->max('entry_date');
+            $lastPosting = JournalEntry::query()->withoutGlobalScope(BranchScope::class)->where('status', 'posted')->whereHas('lines', fn ($lines) => $lines->where('chart_of_account_id', $source->id))->max('entry_date');
 
             if ($lastPosting !== null && Carbon::parse($transferDate)->startOfDay()->lt(Carbon::parse($lastPosting)->startOfDay())) {
                 throw new AccountingException("The merge date cannot be earlier than the last posting on {$source->account_code} (".Carbon::parse($lastPosting)->toDateString().').');
             }
 
-            $entry = $this->postTransfer($source, $target, $transferDate, $description);
+            $entry = $this->postTransfers($source, $target, $transferDate, $description);
 
             // Drafts are still editable: point their lines at the target.
             $draftLines = JournalEntryLine::query()->where('chart_of_account_id', $source->id)
-                ->whereHas('journalEntry', fn ($entries) => $entries->where('status', 'draft'))->pluck('id');
+                ->whereHas('journalEntry', fn ($entries) => $entries->withoutGlobalScope(BranchScope::class)->where('status', 'draft'))->pluck('id');
             JournalEntryLine::query()->whereKey($draftLines)->get()->each(fn (JournalEntryLine $line) => $line->forceFill(['chart_of_account_id' => $target->id])->save());
 
             $children = ChartOfAccount::query()->where('parent_id', $source->id)->get();
@@ -299,46 +300,54 @@ class ChartRestructureService
         });
     }
 
-    private function postTransfer(ChartOfAccount $source, ChartOfAccount $target, string $date, ?string $description): ?JournalEntry
+    /**
+     * One transfer for each branch that has a balance (a branch keeps what it had); the first one is returned.
+     */
+    private function postTransfers(ChartOfAccount $source, ChartOfAccount $target, string $date, ?string $description): ?JournalEntry
     {
-        $lines = [];
+        $first = null;
 
-        foreach ($this->balancesByCostCenter($source) as $balance) {
-            $amount = Money::fromCents(abs($balance['cents']));
-            $debitBalance = $balance['cents'] > 0;
+        foreach ($this->balancesByCostCenter($source, byBranch: true)->groupBy(fn (array $balance) => $balance['branch_id'] ?? 0) as $branch => $balances) {
+            $lines = [];
 
-            $lines[] = ['chart_of_account_id' => $source->id, 'cost_center_id' => $balance['cost_center_id'], 'debit' => $debitBalance ? 0 : $amount, 'credit' => $debitBalance ? $amount : 0, 'description' => "Transfer to {$target->account_code}"];
-            $lines[] = ['chart_of_account_id' => $target->id, 'cost_center_id' => $balance['cost_center_id'], 'debit' => $debitBalance ? $amount : 0, 'credit' => $debitBalance ? 0 : $amount, 'description' => "Transfer from {$source->account_code}"];
+            foreach ($balances as $balance) {
+                $amount = Money::fromCents(abs($balance['cents']));
+                $debitBalance = $balance['cents'] > 0;
+
+                $lines[] = ['chart_of_account_id' => $source->id, 'cost_center_id' => $balance['cost_center_id'], 'debit' => $debitBalance ? 0 : $amount, 'credit' => $debitBalance ? $amount : 0, 'description' => "Transfer to {$target->account_code}"];
+                $lines[] = ['chart_of_account_id' => $target->id, 'cost_center_id' => $balance['cost_center_id'], 'debit' => $debitBalance ? $amount : 0, 'credit' => $debitBalance ? 0 : $amount, 'description' => "Transfer from {$source->account_code}"];
+            }
+
+            $entry = app(JournalEntryService::class)->create([
+                'branch_id' => $branch ?: null,
+                'entry_date' => $date,
+                // A sub-ledger's own reclassification: the module that owns both control accounts.
+                'origin_module' => $source->getAttributes()['control_type'] ?? null,
+                'reference' => "MERGE-{$source->account_code}",
+                'description' => $description ?: "Merge of account {$source->account_code} {$source->account_name} into {$target->account_code} {$target->account_name}",
+                'lines' => $lines,
+            ]);
+            $entry = app(PostJournalEntryAction::class)->execute($entry);
+            $first ??= $entry;
         }
 
-        if ($lines === []) {
-            return null;
-        }
-
-        $entry = app(JournalEntryService::class)->create([
-            'entry_date' => $date,
-            // A sub-ledger's own reclassification: the module that owns both control accounts.
-            'origin_module' => $source->getAttributes()['control_type'] ?? null,
-            'reference' => "MERGE-{$source->account_code}",
-            'description' => $description ?: "Merge of account {$source->account_code} {$source->account_name} into {$target->account_code} {$target->account_name}",
-            'lines' => $lines,
-        ]);
-
-        return app(PostJournalEntryAction::class)->execute($entry);
+        return $first;
     }
 
     /**
-     * The source's posted balance (base currency, debit positive) per cost center, zero balances left out.
+     * The source's posted balance (base currency, debit positive) per cost center (and branch), zero balances left out.
+     * Always of every branch: the account is merged for the whole company.
      *
-     * @return Collection<int, array{cost_center_id: int|null, cents: int}>
+     * @return Collection<int, array{branch_id: int|null, cost_center_id: int|null, cents: int}>
      */
-    private function balancesByCostCenter(ChartOfAccount $account): Collection
+    private function balancesByCostCenter(ChartOfAccount $account, bool $byBranch = false): Collection
     {
-        $rows = JournalEntryLine::query()
-            ->where('chart_of_account_id', $account->id)
-            ->whereHas('journalEntry', fn ($entries) => $entries->where('status', 'posted'))
-            ->selectRaw('cost_center_id, SUM(COALESCE(base_debit, debit)) AS debits, SUM(COALESCE(base_credit, credit)) AS credits')
-            ->groupBy('cost_center_id')
+        $rows = JournalEntryLine::query()->from('accounting_journal_entry_lines as line')
+            ->join('accounting_journal_entries as entry', 'entry.id', '=', 'line.journal_entry_id')
+            ->where('line.chart_of_account_id', $account->id)
+            ->where('entry.status', 'posted')
+            ->selectRaw(($byBranch ? 'entry.branch_id, ' : '').'line.cost_center_id, SUM(COALESCE(line.base_debit, line.debit)) AS debits, SUM(COALESCE(line.base_credit, line.credit)) AS credits')
+            ->groupBy($byBranch ? ['entry.branch_id', 'line.cost_center_id'] : ['line.cost_center_id'])
             ->toBase()
             ->get();
         $balances = [];
@@ -347,7 +356,7 @@ class ChartRestructureService
             $cents = Money::toCents((string) $row->debits) - Money::toCents((string) $row->credits);
 
             if ($cents !== 0) {
-                $balances[] = ['cost_center_id' => $row->cost_center_id === null ? null : (int) $row->cost_center_id, 'cents' => $cents];
+                $balances[] = ['branch_id' => isset($row->branch_id) ? (int) $row->branch_id : null, 'cost_center_id' => $row->cost_center_id === null ? null : (int) $row->cost_center_id, 'cents' => $cents];
             }
         }
 
@@ -355,8 +364,8 @@ class ChartRestructureService
     }
 
     /**
-     * @param  list<array{cost_center_id: int|null, cents: int}>  $balances
-     * @return Collection<int, array{cost_center_id: int|null, cents: int}>
+     * @param  list<array{branch_id: int|null, cost_center_id: int|null, cents: int}>  $balances
+     * @return Collection<int, array{branch_id: int|null, cost_center_id: int|null, cents: int}>
      */
     private function balanceCollection(array $balances): Collection
     {
