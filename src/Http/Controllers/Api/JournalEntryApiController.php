@@ -19,6 +19,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Routing\Controller;
+use Illuminate\Support\Carbon;
 use Spatie\QueryBuilder\AllowedFilter;
 use Spatie\QueryBuilder\QueryBuilder;
 
@@ -45,8 +46,8 @@ class JournalEntryApiController extends Controller
                     AllowedFilter::exact('currency_id'),
                     AllowedFilter::exact('accounting_period_id'),
                     AllowedFilter::exact('approval_status'),
-                    AllowedFilter::callback('entry_date_from', fn ($query, $date) => $query->whereDate('entry_date', '>=', $date)),
-                    AllowedFilter::callback('entry_date_to', fn ($query, $date) => $query->whereDate('entry_date', '<=', $date)),
+                    AllowedFilter::callback('entry_date_from', fn ($query, $date) => $query->where('entry_date', '>=', $date)),
+                    AllowedFilter::callback('entry_date_to', fn ($query, $date) => $query->where('entry_date', '<', Carbon::parse($date)->addDay()->toDateString())),
                     AllowedFilter::partial('voucher_number'),
                     AllowedFilter::partial('source_document_number'),
                     AllowedFilter::exact('source_document_type'),
