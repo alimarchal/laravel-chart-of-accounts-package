@@ -28,6 +28,7 @@ All notable changes to `laravel-chart-of-accounts` will be documented in this fi
 - A party's receivable/payable account cannot change once it has documents or payments, and an account's currency cannot change once it has journal lines (#227).
 - Voiding an invoice, bill or payment records `voided_on` (new migration); ageing, open items, statements and the sub-ledger reconciliation treat it as posted for dates before the void, so past reports still agree with the general ledger (#225).
 - The working branch is applied to the sub-ledger ageing (and so the dashboard), to queued background exports (the branch is stored with the export) and to the budget-against-actual report; inside a branch an allocation counts only when its payment and document are both in that branch (#222).
+- Two postings at the same time no longer deadlock (PostgreSQL, MySQL, MariaDB) or collide on `acct_je_chain_unique` (MySQL, MariaDB): the end of the ledger hash chain is kept on a row of its own (new migration: `accounting_document_sequences.head_hash`) and the company row is no longer locked.
 
 ## [3.0.0] - 2026-11-09
 

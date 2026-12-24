@@ -19,11 +19,14 @@ class LedgerChainService
 {
     public const GENESIS = '0000000000000000000000000000000000000000000000000000000000000000';
 
+    /** The row of accounting_document_sequences (year 0) that holds the end of the chain. */
+    private const SEQUENCE_KEY = 'ledger';
+
     private static ?bool $available = null;
 
     public function available(): bool
     {
-        return self::$available ??= Schema::hasColumn('accounting_journal_entries', 'chain_seq');
+        return self::$available ??= Schema::hasColumn('accounting_journal_entries', 'chain_seq') && Schema::hasColumn('accounting_document_sequences', 'head_hash');
     }
 
     public static function flush(): void
@@ -32,8 +35,9 @@ class LedgerChainService
     }
 
     /**
-     * Chain a just-posted entry behind the company's newest one. Call inside the posting transaction: the company row is locked so
-     * two postings cannot take the same place.
+     * Chain a just-posted entry behind the company's newest one. Call inside the posting transaction: the company's chain row is
+     * locked so two postings cannot take the same place. The company row itself must not be locked here: every concurrent insert of
+     * an entry already holds a shared lock on it (its foreign key), so two postings would deadlock.
      */
     public function seal(JournalEntry $entry): void
     {
@@ -41,15 +45,34 @@ class LedgerChainService
             return;
         }
 
-        DB::table('accounting_companies')->where('id', $entry->company_id)->lockForUpdate()->value('id');
-        $tip = DB::table('accounting_journal_entries')->where('company_id', $entry->company_id)->whereNotNull('chain_seq')->orderByDesc('chain_seq')->first(['chain_seq', 'entry_hash']);
-        $previous = $tip->entry_hash ?? self::GENESIS;
+        $chain = fn () => DB::table('accounting_document_sequences')->where('company_id', $entry->company_id)->where('key', self::SEQUENCE_KEY)->where('year', 0);
+
+        if (! $chain()->exists()) {
+            $tip = DB::table('accounting_journal_entries')->where('company_id', $entry->company_id)->whereNotNull('chain_seq')->orderByDesc('chain_seq')->first(['chain_seq', 'entry_hash']);
+
+            DB::table('accounting_document_sequences')->insertOrIgnore([
+                'company_id' => $entry->company_id,
+                'key' => self::SEQUENCE_KEY,
+                'year' => 0,
+                'last_number' => $tip->chain_seq ?? 0,
+                'head_hash' => $tip->entry_hash ?? null,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+
+        // A locking read returns the newest committed end of the chain, also under REPEATABLE READ (MySQL, MariaDB).
+        $head = $chain()->lockForUpdate()->first(['id', 'last_number', 'head_hash']);
+        $previous = $head->head_hash ?? self::GENESIS;
+        $sequence = (int) $head->last_number + 1;
+        $hash = $this->hash((int) $entry->id, $previous);
 
         DB::table('accounting_journal_entries')->where('id', $entry->id)->update([
-            'chain_seq' => ($tip->chain_seq ?? 0) + 1,
+            'chain_seq' => $sequence,
             'previous_hash' => $previous,
-            'entry_hash' => $this->hash((int) $entry->id, $previous),
+            'entry_hash' => $hash,
         ]);
+        DB::table('accounting_document_sequences')->where('id', $head->id)->update(['last_number' => $sequence, 'head_hash' => $hash, 'updated_at' => now()]);
     }
 
     /**
