@@ -35,6 +35,7 @@ All notable changes to `laravel-chart-of-accounts` will be documented in this fi
 - Periods: a user who works in some branches only can no longer close a period that holds drafts of another branch, move the dates of a period that holds its entries, or reopen a closed year without its closing entry being reversed (now refused).
 - Balance snapshots of periods that were closed before an earlier one are rebuilt when that earlier period closes, so they agree with the ledger again.
 - Audit log: a user who works in some branches only sees the trail of the records of these branches and of the shared setup, not the values of other branches.
+- Balance snapshots (screens and API) are the balances of the whole company: a user who works in some branches only no longer sees them.
 
 ## [3.0.0] - 2026-11-09
 

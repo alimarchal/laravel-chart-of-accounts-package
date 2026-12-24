@@ -3,6 +3,8 @@
 namespace Alimarchal\LaravelChartOfAccounts\Models;
 
 use Alimarchal\LaravelChartOfAccounts\Concerns\BelongsToCompany;
+use Alimarchal\LaravelChartOfAccounts\Support\CurrentBranch;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -22,6 +24,18 @@ class AccountBalanceSnapshot extends Model
         'closing_balance',
         'created_by',
     ];
+
+    /**
+     * A snapshot holds the balance of the whole company, so a user who works in some branches only does not see it.
+     */
+    protected static function booted(): void
+    {
+        static::addGlobalScope('whole-company', function (Builder $query): void {
+            if (CurrentBranch::restricted()) {
+                $query->whereRaw('1 = 0');
+            }
+        });
+    }
 
     protected function casts(): array
     {

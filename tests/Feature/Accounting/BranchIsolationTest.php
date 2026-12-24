@@ -5,6 +5,7 @@ use Alimarchal\LaravelChartOfAccounts\Actions\CloseFiscalYearAction;
 use Alimarchal\LaravelChartOfAccounts\Actions\ReopenAccountingPeriodAction;
 use Alimarchal\LaravelChartOfAccounts\Database\Seeders\AccountingDatabaseSeeder;
 use Alimarchal\LaravelChartOfAccounts\Exceptions\AccountingException;
+use Alimarchal\LaravelChartOfAccounts\Models\AccountBalanceSnapshot;
 use Alimarchal\LaravelChartOfAccounts\Models\AccountingAuditLog;
 use Alimarchal\LaravelChartOfAccounts\Models\AccountingPeriod;
 use Alimarchal\LaravelChartOfAccounts\Models\Branch;
@@ -14,6 +15,7 @@ use Alimarchal\LaravelChartOfAccounts\Services\JournalEntryService;
 use Alimarchal\LaravelChartOfAccounts\Services\PeriodCloseChecklist;
 use Alimarchal\LaravelChartOfAccounts\Support\CurrentBranch;
 use Alimarchal\LaravelChartOfAccounts\Tests\Fixtures\User;
+use Laravel\Sanctum\Sanctum;
 
 const ISO_API = '/api/v1/accounting';
 
@@ -88,4 +90,21 @@ it('shows a user of one branch only the audit trail of that branch and of the sh
     expect($entries())->toBe([$own->id])->and($lines())->toBe(2)
         ->and(AccountingAuditLog::query()->where('table_name', 'accounting_chart_of_accounts')->exists())->toBeTrue()
         ->and(AccountingAuditLog::query()->where('table_name', 'accounting_periods')->exists())->toBeFalse();
+});
+
+it('keeps the company-wide balance snapshots from a user of one branch', function (): void {
+    ($this->book)($this->lahore);
+    app(CloseAccountingPeriodAction::class)->execute($this->period);
+    $snapshot = AccountBalanceSnapshot::query()->where('chart_of_account_id', account('1101')->id)->firstOrFail();
+
+    Sanctum::actingAs($this->clerk);
+    $this->getJson(ISO_API.'/account-balance-snapshots')->assertOk()->assertJsonCount(0, 'data');
+    $this->getJson(ISO_API.'/account-balance-snapshots/'.$snapshot->id)->assertNotFound();
+
+    // Closing a period again still updates the rows this user cannot list.
+    app(ReopenAccountingPeriodAction::class)->execute($this->period->fresh(), 'Correction');
+    app(CloseAccountingPeriodAction::class)->execute($this->period->fresh());
+
+    Sanctum::actingAs($this->admin);
+    $this->getJson(ISO_API.'/account-balance-snapshots/'.$snapshot->id)->assertOk();
 });
