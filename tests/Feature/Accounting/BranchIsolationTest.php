@@ -8,7 +8,10 @@ use Alimarchal\LaravelChartOfAccounts\Exceptions\AccountingException;
 use Alimarchal\LaravelChartOfAccounts\Models\AccountBalanceSnapshot;
 use Alimarchal\LaravelChartOfAccounts\Models\AccountingAuditLog;
 use Alimarchal\LaravelChartOfAccounts\Models\AccountingPeriod;
+use Alimarchal\LaravelChartOfAccounts\Models\BankAccount;
+use Alimarchal\LaravelChartOfAccounts\Models\BankStatement;
 use Alimarchal\LaravelChartOfAccounts\Models\Branch;
+use Alimarchal\LaravelChartOfAccounts\Models\Reconciliation;
 use Alimarchal\LaravelChartOfAccounts\Services\AccountingPeriodService;
 use Alimarchal\LaravelChartOfAccounts\Services\BranchService;
 use Alimarchal\LaravelChartOfAccounts\Services\JournalEntryService;
@@ -107,4 +110,21 @@ it('keeps the company-wide balance snapshots from a user of one branch', functio
 
     Sanctum::actingAs($this->admin);
     $this->getJson(ISO_API.'/account-balance-snapshots/'.$snapshot->id)->assertOk();
+});
+
+it('hides the reconciliations and statements of a bank account of another branch', function (): void {
+    $bank = fn (Branch $branch, string $number) => BankAccount::query()->create(['branch_id' => $branch->id, 'account_name' => $number, 'account_number' => $number, 'chart_of_account_id' => account('1108')->id]);
+    $made = [];
+
+    foreach (['theirs' => $bank($this->lahore, 'LHR-1'), 'own' => $bank($this->karachi, 'KHI-1')] as $key => $account) {
+        $made[$key] = Reconciliation::query()->create(['bank_account_id' => $account->id, 'statement_date' => now()->toDateString(), 'statement_balance' => 5000, 'book_balance' => 0, 'status' => 'draft']);
+        BankStatement::query()->create(['bank_account_id' => $account->id, 'file_name' => $key.'.csv', 'lines_count' => 0]);
+    }
+
+    $this->actingAs($this->clerk);
+    expect(Reconciliation::query()->pluck('id')->all())->toBe([$made['own']->id])
+        ->and(BankStatement::query()->pluck('file_name')->all())->toBe(['own.csv']);
+
+    $this->get('/accounting/reconciliations/'.$made['theirs']->id)->assertNotFound();
+    $this->get('/accounting/reconciliations/'.$made['own']->id)->assertOk();
 });

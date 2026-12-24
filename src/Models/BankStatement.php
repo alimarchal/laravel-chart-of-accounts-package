@@ -2,6 +2,7 @@
 
 namespace Alimarchal\LaravelChartOfAccounts\Models;
 
+use Alimarchal\LaravelChartOfAccounts\Concerns\BelongsToBankAccount;
 use Alimarchal\LaravelChartOfAccounts\Concerns\BelongsToCompany;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -21,6 +22,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  */
 class BankStatement extends AccountingModel
 {
+    use BelongsToBankAccount;
     use BelongsToCompany;
 
     protected $table = 'accounting_bank_statements';
