@@ -203,3 +203,21 @@ it('exposes the checklist, reopen reason and monthly generation over the API', f
     $next = $this->year + 1;
     $this->postJson('/api/v1/accounting/periods/generate-monthly', ['start_date' => "{$next}-04-01"])->assertCreated()->assertJsonCount(12, 'data');
 });
+
+it('locks the period before it works out the closing entry of the year', function (): void {
+    journal(['1101' => 100, '4101' => -100], ($this->day)(1));
+    ($this->closeMonths)(11);
+    $order = [];
+    DB::listen(function ($query) use (&$order): void {
+        if (preg_match('/from .?accounting_periods.? .*for update/i', $query->sql)) {
+            $order[] = 'lock';
+        } elseif (str_contains($query->sql, 'coa.account_code, coa.account_name, COALESCE')) {
+            $order[] = 'balances';
+        }
+    });
+
+    app(CloseFiscalYearAction::class)->execute(($this->month)(12));
+
+    // Otherwise an entry posted in between stays outside the closing entry of a closed year.
+    expect(array_search('lock', $order, true))->toBeLessThan(array_search('balances', $order, true));
+})->skip(fn () => DB::connection()->getDriverName() === 'sqlite', 'SQLite has no row locks');

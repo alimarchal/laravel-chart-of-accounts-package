@@ -32,6 +32,13 @@ class CloseFiscalYearAction
         }
 
         return DB::transaction(function () use ($period): AccountingPeriod {
+            // Lock before the balances are read: an entry posted in between would stay outside the closing entry of a closed year.
+            $period = AccountingPeriod::query()->lockForUpdate()->findOrFail($period->id);
+
+            if ($period->status !== 'open') {
+                throw new AccountingException('Only open periods can be year-end closed.');
+            }
+
             $preview = $this->preview($period);
 
             if ($preview['retained_earnings'] === null) {
