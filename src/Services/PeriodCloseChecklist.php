@@ -7,6 +7,7 @@ use Alimarchal\LaravelChartOfAccounts\Actions\CloseFiscalYearAction;
 use Alimarchal\LaravelChartOfAccounts\Models\AccountingPeriod;
 use Alimarchal\LaravelChartOfAccounts\Models\JournalEntry;
 use Alimarchal\LaravelChartOfAccounts\Support\AccountRoles;
+use Alimarchal\LaravelChartOfAccounts\Support\BranchScope;
 use Alimarchal\LaravelChartOfAccounts\Support\CurrentCompany;
 use Alimarchal\LaravelChartOfAccounts\Support\Money;
 use Illuminate\Support\Facades\DB;
@@ -31,7 +32,7 @@ class PeriodCloseChecklist
         $checks = [];
         $start = $period->start_date->toDateString();
         $end = $period->end_date->toDateString();
-        $inPeriod = fn () => JournalEntry::query()->whereDate('entry_date', '>=', $start)->whereDate('entry_date', '<=', $end);
+        $inPeriod = fn () => JournalEntry::query()->withoutGlobalScope(BranchScope::class)->whereDate('entry_date', '>=', $start)->whereDate('entry_date', '<=', $end);
 
         if ($period->status !== 'open') {
             $checks[] = $this->check('status', 'Period is open', 'fail', "This period is {$period->status}.");

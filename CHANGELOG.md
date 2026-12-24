@@ -32,6 +32,7 @@ All notable changes to `laravel-chart-of-accounts` will be documented in this fi
 - Creating and posting an entry in one call, editing, reversing and approving retry a deadlock (three attempts) as posting a draft already did: the retry of the inner posting transaction never ran inside an outer one.
 - Year-end close locks the period before it reads the balances: an entry posted at that moment could stay outside the closing entry of a closed year.
 - Income statement API: `totals.revenue` and `totals.expenses` follow the account type, so a contra account (discounts, concessions) reduces its own side instead of inflating both.
+- Periods: a user who works in some branches only can no longer close a period that holds drafts of another branch, move the dates of a period that holds its entries, or reopen a closed year without its closing entry being reversed (now refused).
 
 ## [3.0.0] - 2026-11-09
 

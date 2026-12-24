@@ -7,6 +7,7 @@ use Alimarchal\LaravelChartOfAccounts\Actions\ReopenAccountingPeriodAction;
 use Alimarchal\LaravelChartOfAccounts\Exceptions\AccountingException;
 use Alimarchal\LaravelChartOfAccounts\Models\AccountingPeriod;
 use Alimarchal\LaravelChartOfAccounts\Models\JournalEntry;
+use Alimarchal\LaravelChartOfAccounts\Support\BranchScope;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
@@ -177,7 +178,7 @@ class AccountingPeriodService
 
     private function hasJournalEntries(AccountingPeriod $period): bool
     {
-        return JournalEntry::query()
+        return JournalEntry::query()->withoutGlobalScope(BranchScope::class)
             ->where(function ($query) use ($period): void {
                 $query->where('accounting_period_id', $period->id)
                     ->orWhere(fn ($q) => $q

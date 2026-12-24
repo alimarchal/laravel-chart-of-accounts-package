@@ -7,6 +7,7 @@ use Alimarchal\LaravelChartOfAccounts\Exceptions\AccountingException;
 use Alimarchal\LaravelChartOfAccounts\Models\AccountingAuditLog;
 use Alimarchal\LaravelChartOfAccounts\Models\AccountingPeriod;
 use Alimarchal\LaravelChartOfAccounts\Models\JournalEntry;
+use Alimarchal\LaravelChartOfAccounts\Support\BranchScope;
 use Alimarchal\LaravelChartOfAccounts\Support\CurrentCompany;
 use Alimarchal\LaravelChartOfAccounts\Support\Money;
 use Illuminate\Support\Facades\Auth;
@@ -24,7 +25,8 @@ class CloseAccountingPeriodAction
                 throw new AccountingException('Only open accounting periods can be closed.');
             }
 
-            $drafts = JournalEntry::query()
+            // Of every branch, also when the user works in some of them only: the period closes for the whole company.
+            $drafts = JournalEntry::query()->withoutGlobalScope(BranchScope::class)
                 ->where('status', 'draft')
                 ->whereDate('entry_date', '>=', $period->start_date)
                 ->whereDate('entry_date', '<=', $period->end_date)

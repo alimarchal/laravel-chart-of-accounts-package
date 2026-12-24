@@ -1,0 +1,74 @@
+<?php
+
+use Alimarchal\LaravelChartOfAccounts\Actions\CloseAccountingPeriodAction;
+use Alimarchal\LaravelChartOfAccounts\Actions\CloseFiscalYearAction;
+use Alimarchal\LaravelChartOfAccounts\Actions\ReopenAccountingPeriodAction;
+use Alimarchal\LaravelChartOfAccounts\Database\Seeders\AccountingDatabaseSeeder;
+use Alimarchal\LaravelChartOfAccounts\Exceptions\AccountingException;
+use Alimarchal\LaravelChartOfAccounts\Models\AccountingPeriod;
+use Alimarchal\LaravelChartOfAccounts\Models\Branch;
+use Alimarchal\LaravelChartOfAccounts\Services\AccountingPeriodService;
+use Alimarchal\LaravelChartOfAccounts\Services\BranchService;
+use Alimarchal\LaravelChartOfAccounts\Services\JournalEntryService;
+use Alimarchal\LaravelChartOfAccounts\Services\PeriodCloseChecklist;
+use Alimarchal\LaravelChartOfAccounts\Support\CurrentBranch;
+use Alimarchal\LaravelChartOfAccounts\Tests\Fixtures\User;
+
+const ISO_API = '/api/v1/accounting';
+
+beforeEach(function (): void {
+    config(['accounting.branches.enabled' => true]);
+    CurrentBranch::flush();
+    $this->seed(AccountingDatabaseSeeder::class);
+
+    $this->admin = tap(User::factory()->create(), fn ($user) => $user->assignRole('super-admin'));
+    $this->actingAs($this->admin);
+
+    $this->branches = app(BranchService::class);
+    $this->lahore = $this->branches->create(['code' => 'LHR', 'name' => 'Lahore campus', 'is_active' => true]);
+    $this->karachi = $this->branches->create(['code' => 'KHI', 'name' => 'Karachi campus', 'is_active' => true]);
+
+    // An accountant of Karachi only, who may also close periods and read the audit trail.
+    $this->clerk = tap(User::factory()->create(), fn ($user) => $user->assignRole('accountant'));
+    $this->clerk->givePermissionTo(['periods.close', 'periods.reopen', 'periods.update', 'audit-logs.view', 'account-balance-snapshots.view', 'reconciliations.view', 'bank-statements.view', 'reports.trial-balance.view', 'journal-entries.view']);
+    $this->branches->grant($this->karachi, $this->clerk);
+
+    $this->book = fn (?Branch $branch, bool $post = true, int $amount = 100) => app(JournalEntryService::class)->create([
+        'branch_id' => $branch?->id, 'entry_date' => now()->toDateString(), 'auto_post' => $post,
+        'lines' => [['chart_of_account_id' => account('1101')->id, 'debit' => $amount], ['chart_of_account_id' => account('4101')->id, 'credit' => $amount]],
+    ]);
+    $this->period = AccountingPeriod::query()->where('status', 'open')->whereDate('start_date', '<=', now())->whereDate('end_date', '>=', now())->firstOrFail();
+});
+
+afterEach(fn () => CurrentBranch::flush());
+
+it('counts the drafts of every branch when a user of one branch closes the period', function (): void {
+    ($this->book)($this->lahore, post: false);
+    $this->actingAs($this->clerk);
+
+    expect(collect(app(PeriodCloseChecklist::class)->build($this->period)['checks'])->firstWhere('key', 'drafts')['status'])->toBe('fail')
+        ->and(fn () => app(CloseAccountingPeriodAction::class)->execute($this->period))->toThrow(AccountingException::class, '1 draft journal entry');
+});
+
+it('does not let a user of one branch move the dates of a period that holds entries of another', function (): void {
+    ($this->book)($this->lahore);
+    $this->actingAs($this->clerk);
+
+    expect(fn () => app(AccountingPeriodService::class)->update($this->period, [
+        'name' => 'Shorter', 'start_date' => $this->period->start_date->toDateString(), 'end_date' => $this->period->end_date->copy()->subDay()->toDateString(),
+    ]))->toThrow(AccountingException::class, 'contains journal entries');
+});
+
+it('does not reopen a closed year without reversing its closing entry', function (): void {
+    ($this->book)($this->lahore);
+    $closed = app(CloseFiscalYearAction::class)->execute($this->period);
+    $this->actingAs($this->clerk);
+
+    // The closing entry belongs to no branch, so this user cannot see (or reverse) it.
+    expect(fn () => app(ReopenAccountingPeriodAction::class)->execute($closed, 'Correction'))->toThrow(AccountingException::class, 'every branch')
+        ->and($closed->fresh()->status)->toBe('closed')
+        ->and($closed->fresh()->closing_journal_entry_id)->not->toBeNull();
+
+    $this->actingAs($this->admin);
+    expect(app(ReopenAccountingPeriodAction::class)->execute($closed, 'Correction')->status)->toBe('open');
+});
