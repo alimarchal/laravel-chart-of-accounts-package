@@ -31,6 +31,7 @@ All notable changes to `laravel-chart-of-accounts` will be documented in this fi
 - Two postings at the same time no longer deadlock (PostgreSQL, MySQL, MariaDB) or collide on `acct_je_chain_unique` (MySQL, MariaDB): the end of the ledger hash chain is kept on a row of its own (new migration: `accounting_document_sequences.head_hash`) and the company row is no longer locked.
 - Creating and posting an entry in one call, editing, reversing and approving retry a deadlock (three attempts) as posting a draft already did: the retry of the inner posting transaction never ran inside an outer one.
 - Year-end close locks the period before it reads the balances: an entry posted at that moment could stay outside the closing entry of a closed year.
+- Income statement API: `totals.revenue` and `totals.expenses` follow the account type, so a contra account (discounts, concessions) reduces its own side instead of inflating both.
 
 ## [3.0.0] - 2026-11-09
 
