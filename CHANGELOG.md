@@ -4,6 +4,10 @@ All notable changes to `laravel-chart-of-accounts` will be documented in this fi
 
 ## [Unreleased]
 
+## [3.10.0] - 2026-12-25
+
+Upgrade: run `php artisan migrate`, then `php artisan accounting:sync-database-objects`.
+
 ### Added
 - Fixed assets: undo a booked depreciation month (`FixedAssetService::undoDepreciation`, `POST fixed-assets/depreciation/undo` with `month=YYYY-MM`): the month's entry is reversed and its register rows removed, latest month first, so the register and the ledger stay in step and the month can be booked again (#233).
 - Double entry is enforced by the database too, on SQLite, MySQL, MariaDB and PostgreSQL: an entry cannot become posted unless it has two lines and its debits equal its credits (in its currency and in the base currency), and every line must have exactly one side greater than zero (PostgreSQL already had that as a CHECK constraint). Run `php artisan accounting:sync-database-objects` on an install that is already migrated to get the new triggers. CI now also runs MySQL 8.4, MariaDB 10.11 and PostgreSQL 18 and 19.
