@@ -38,7 +38,16 @@ class CloseAccountingPeriodAction
                 );
             }
 
-            app(CreateAccountBalanceSnapshotsAction::class)->execute($period);
+            $snapshots = app(CreateAccountBalanceSnapshotsAction::class);
+            $snapshots->execute($period);
+
+            // Periods closed before this one but dated after it opened with balances that may have changed since.
+            AccountingPeriod::query()
+                ->whereIn('status', ['closed', 'archived'])
+                ->whereDate('start_date', '>', $period->end_date)
+                ->orderBy('start_date')
+                ->get()
+                ->each(fn (AccountingPeriod $later) => $snapshots->execute($later));
 
             $totals = DB::table('accounting_journal_entry_lines as line')
                 ->join('accounting_journal_entries as entry', 'entry.id', '=', 'line.journal_entry_id')

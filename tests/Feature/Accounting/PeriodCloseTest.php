@@ -6,6 +6,7 @@ use Alimarchal\LaravelChartOfAccounts\Actions\ReopenAccountingPeriodAction;
 use Alimarchal\LaravelChartOfAccounts\Actions\VoidJournalEntryAction;
 use Alimarchal\LaravelChartOfAccounts\Database\Seeders\AccountingDatabaseSeeder;
 use Alimarchal\LaravelChartOfAccounts\Exceptions\AccountingException;
+use Alimarchal\LaravelChartOfAccounts\Models\AccountBalanceSnapshot;
 use Alimarchal\LaravelChartOfAccounts\Models\AccountingAuditLog;
 use Alimarchal\LaravelChartOfAccounts\Models\AccountingPeriod;
 use Alimarchal\LaravelChartOfAccounts\Models\BankAccount;
@@ -202,6 +203,21 @@ it('exposes the checklist, reopen reason and monthly generation over the API', f
 
     $next = $this->year + 1;
     $this->postJson('/api/v1/accounting/periods/generate-monthly', ['start_date' => "{$next}-04-01"])->assertCreated()->assertJsonCount(12, 'data');
+});
+
+it('refreshes the snapshots of later closed periods when an earlier one is closed after them', function (): void {
+    AccountingPeriod::query()->where('status', 'open')->whereDate('end_date', '<', "{$this->year}-01-01")
+        ->each(fn (AccountingPeriod $period) => app(CloseAccountingPeriodAction::class)->execute($period));
+
+    // February is closed while January is still open, then January gets one more entry.
+    app(CloseAccountingPeriodAction::class)->execute(($this->month)(2));
+    journal(['1101' => 250, '4101' => -250], ($this->day)(1));
+    app(CloseAccountingPeriodAction::class)->execute(($this->month)(1));
+
+    $february = AccountBalanceSnapshot::query()->where('accounting_period_id', ($this->month)(2)->id)->where('chart_of_account_id', account('1101')->id)->firstOrFail();
+
+    expect(Money::toCents((string) $february->opening_balance))->toBe(netDebit('1101', ($this->day)(1, 31)))
+        ->and(Money::toCents((string) $february->closing_balance))->toBe(netDebit('1101', ($this->day)(2, 28)));
 });
 
 it('locks the period before it works out the closing entry of the year', function (): void {
