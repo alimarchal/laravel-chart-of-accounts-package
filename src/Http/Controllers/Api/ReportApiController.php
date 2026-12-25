@@ -60,8 +60,10 @@ class ReportApiController extends Controller
         [$from, $to] = $report->range($filters);
         $rows = $report->rows($filters);
 
-        $revenue = $rows->where('normal_balance', 'credit')->sum(fn ($row) => Money::toCents((string) $row->balance));
-        $expenses = $rows->where('normal_balance', 'debit')->sum(fn ($row) => Money::toCents((string) $row->balance));
+        // By account type, as the other reports: a contra account reduces its own side.
+        [$income, $costs] = $rows->partition(fn ($row) => $row->type_code === 'INCOME');
+        $revenue = $income->sum(fn ($row) => Money::toCents((string) $row->total_credits) - Money::toCents((string) $row->total_debits));
+        $expenses = $costs->sum(fn ($row) => Money::toCents((string) $row->total_debits) - Money::toCents((string) $row->total_credits));
 
         return response()->json([
             'data' => $rows,

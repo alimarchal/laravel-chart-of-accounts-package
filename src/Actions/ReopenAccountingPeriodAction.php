@@ -7,6 +7,7 @@ use Alimarchal\LaravelChartOfAccounts\Exceptions\AccountingException;
 use Alimarchal\LaravelChartOfAccounts\Models\AccountingAuditLog;
 use Alimarchal\LaravelChartOfAccounts\Models\AccountingPeriod;
 use Alimarchal\LaravelChartOfAccounts\Models\JournalEntry;
+use Alimarchal\LaravelChartOfAccounts\Support\BranchScope;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -66,6 +67,12 @@ class ReopenAccountingPeriodAction
     private function reverseClosingEntry(AccountingPeriod $period, int $entryId): ?JournalEntry
     {
         $entry = JournalEntry::query()->find($entryId);
+
+        // The closing entry belongs to no branch: a user who works in some branches only cannot see it, so cannot reverse it. Reopening
+        // the year without the reversal would leave its income and expenses at zero.
+        if ($entry === null && JournalEntry::query()->withoutGlobalScope(BranchScope::class)->whereKey($entryId)->exists()) {
+            throw new AccountingException('The year-end closing entry belongs to the whole company: a user who works in every branch has to reopen this year.');
+        }
 
         if ($entry === null || $entry->status !== 'posted' || $entry->reversed_by_entry_id !== null) {
             return null;

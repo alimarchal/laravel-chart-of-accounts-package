@@ -19,6 +19,7 @@ use Alimarchal\LaravelChartOfAccounts\Support\SourceDocuments;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
+use Illuminate\Support\Carbon;
 use Inertia\Inertia;
 use Inertia\Response;
 use Spatie\QueryBuilder\AllowedFilter;
@@ -28,6 +29,8 @@ class JournalEntryController extends Controller
 {
     public function index(): Response
     {
+        request()->validate(['filter.entry_date_from' => ['nullable', 'date'], 'filter.entry_date_to' => ['nullable', 'date']]);
+
         $entries = QueryBuilder::for(CurrentBranch::constrain(JournalEntry::query()->with(['currency', 'accountingPeriod', 'voucherType:id,code,name', 'branch:id,code,name'])->withCount('lines')->withSum('lines as total_debit', 'debit'), 'accounting_journal_entries.branch_id'), request())
             ->allowedFilters(...[
                 AllowedFilter::partial('reference'),
@@ -39,8 +42,8 @@ class JournalEntryController extends Controller
                 AllowedFilter::exact('status'),
                 AllowedFilter::exact('currency_id'),
                 AllowedFilter::exact('approval_status'),
-                AllowedFilter::callback('entry_date_from', fn ($query, $date) => $query->whereDate('entry_date', '>=', $date)),
-                AllowedFilter::callback('entry_date_to', fn ($query, $date) => $query->whereDate('entry_date', '<=', $date)),
+                AllowedFilter::callback('entry_date_from', fn ($query, $date) => $query->where('entry_date', '>=', $date)),
+                AllowedFilter::callback('entry_date_to', fn ($query, $date) => $query->where('entry_date', '<', Carbon::parse($date)->addDay()->toDateString())),
                 AllowedFilter::exact('accounting_period_id'),
                 AllowedFilter::exact('branch_id'),
             ])

@@ -42,6 +42,9 @@ return [
         'header' => env('ACCOUNTING_BRANCH_HEADER', 'X-Branch'),
         // These roles always work in every branch. Anyone else works in the branches given to them (none given = all).
         'unrestricted_roles' => ['super-admin', 'admin'],
+        // On: a user with no branch assigned works in none (sees no records) instead of all, so taking away someone's last branch
+        // never gives them every branch.
+        'require_assignment' => (bool) env('ACCOUNTING_BRANCHES_REQUIRE_ASSIGNMENT', false),
     ],
 
     // REST API switches and limits.

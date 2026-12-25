@@ -55,3 +55,33 @@ it('reports an entry changed or removed behind the application\'s back', functio
     $this->artisan('accounting:verify-ledger')->expectsOutputToContain('Missing entries')->assertFailed();
     expect($first->refresh()->chain_seq)->toBe(1);
 })->skip(fn () => DB::connection()->getDriverName() !== 'sqlite', 'drops SQLite triggers');
+
+it('locks the chain row of the company, never the company row every inserted entry refers to', function (): void {
+    $entry = journal(['1101' => 100, '4101' => -100], post: false);
+    $companyReads = [];
+    DB::listen(function ($query) use (&$companyReads): void {
+        if (preg_match('/from .?accounting_companies.? where .?id.? = .*for update/i', $query->sql)) {
+            $companyReads[] = $query->sql;
+        }
+    });
+
+    app(JournalEntryService::class)->post($entry);
+    $second = journal(['1101' => 5, '4101' => -5]);
+
+    // Two postings that each hold the foreign key lock on the company and then ask for it exclusively deadlock.
+    $chain = DB::table('accounting_document_sequences')->where('key', 'ledger')->get();
+    expect($companyReads)->toBe([])
+        ->and($chain)->toHaveCount(1)
+        ->and((int) $chain[0]->last_number)->toBe(2)
+        ->and($chain[0]->head_hash)->toBe($second->refresh()->entry_hash);
+});
+
+it('continues a chain that started before the chain row existed', function (): void {
+    $first = journal(['1101' => 100, '4101' => -100]);
+    DB::table('accounting_document_sequences')->where('key', 'ledger')->delete();
+
+    $second = journal(['1101' => 5, '4101' => -5]);
+
+    expect($second->refresh()->previous_hash)->toBe($first->refresh()->entry_hash)->and((int) $second->chain_seq)->toBe(2);
+    $this->artisan('accounting:verify-ledger')->assertSuccessful();
+});

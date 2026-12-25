@@ -79,7 +79,7 @@ class DashboardService
             ->when(CurrentBranch::reportIds() !== null, fn ($query) => $query->whereIn('entry.branch_id', CurrentBranch::reportIds()))
             ->where('type.report_group', 'IncomeStatement')
             ->where('entry.status', 'posted')->where('entry.is_closing_entry', false)
-            ->whereDate('entry.entry_date', '>=', $earliest->toDateString())->whereDate('entry.entry_date', '<=', $asOf->toDateString())
+            ->where('entry.entry_date', '>=', $earliest->toDateString())->where('entry.entry_date', '<', $asOf->copy()->addDay()->toDateString())
             ->groupBy('line.chart_of_account_id', 'coa.account_code', 'coa.account_name', 'type.code')->groupByRaw($month)
             ->selectRaw("line.chart_of_account_id as account_id, coa.account_code, coa.account_name, type.code as type, {$month} as month, COALESCE(SUM(line.base_debit), 0) as debit, COALESCE(SUM(line.base_credit), 0) as credit")
             ->get();

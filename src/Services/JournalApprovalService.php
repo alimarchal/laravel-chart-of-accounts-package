@@ -102,7 +102,7 @@ class JournalApprovalService
             event(new JournalEntryApproved($entry));
 
             return app(PostJournalEntryAction::class)->execute($entry);
-        });
+        }, 3);
     }
 
     public function reject(JournalEntry $journalEntry, string $reason): JournalEntry

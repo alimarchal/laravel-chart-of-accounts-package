@@ -6,6 +6,7 @@ use Alimarchal\LaravelChartOfAccounts\Models\AccountingPeriod;
 use Alimarchal\LaravelChartOfAccounts\Models\CostCenter;
 use Alimarchal\LaravelChartOfAccounts\Models\Currency;
 use Alimarchal\LaravelChartOfAccounts\Models\JournalEntry;
+use Alimarchal\LaravelChartOfAccounts\Services\ChartOfAccountService;
 use Alimarchal\LaravelChartOfAccounts\Tests\Fixtures\User;
 use Laravel\Sanctum\Sanctum;
 
@@ -242,4 +243,19 @@ it('accepts date_from on the trial balance without as_of_date but still rejects 
     $this->getJson(API.'/reports/trial-balance?date_from=2026-01-01')->assertOk();
     $this->getJson(API.'/reports/trial-balance?date_from=2026-01-01&as_of_date=2026-12-31')->assertOk();
     $this->getJson(API.'/reports/trial-balance?date_from=2026-12-31&as_of_date=2026-01-01')->assertUnprocessable();
+});
+
+it('counts a contra revenue account (discounts, concessions) against revenue, not as an expense', function (): void {
+    $sales = account('4101');
+    app(ChartOfAccountService::class)->create([
+        'parent_id' => $sales->parent_id, 'account_type_id' => $sales->account_type_id, 'currency_id' => $sales->currency_id,
+        'account_code' => '4199', 'account_name' => 'Discounts allowed', 'normal_balance' => 'debit', 'is_group' => false, 'is_active' => true,
+    ]);
+    journal(['1101' => 900, '4199' => 100, '4101' => -1000]);
+    journal(['5102' => 300, '1101' => -300]);
+
+    $this->getJson(API.'/reports/income-statement')->assertOk()
+        ->assertJsonPath('totals.revenue', '900.00')
+        ->assertJsonPath('totals.expenses', '300.00')
+        ->assertJsonPath('totals.net_income', '600.00');
 });

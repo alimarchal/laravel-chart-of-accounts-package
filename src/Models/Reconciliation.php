@@ -2,6 +2,7 @@
 
 namespace Alimarchal\LaravelChartOfAccounts\Models;
 
+use Alimarchal\LaravelChartOfAccounts\Concerns\BelongsToBankAccount;
 use Alimarchal\LaravelChartOfAccounts\Concerns\BelongsToCompany;
 use Alimarchal\LaravelChartOfAccounts\Database\Factories\ReconciliationFactory;
 use Alimarchal\LaravelChartOfAccounts\Exceptions\AccountingException;
@@ -11,6 +12,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Reconciliation extends AccountingModel
 {
+    use BelongsToBankAccount;
     use BelongsToCompany;
 
     /** @use HasFactory<ReconciliationFactory> */

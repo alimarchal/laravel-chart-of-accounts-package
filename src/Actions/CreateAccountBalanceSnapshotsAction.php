@@ -33,7 +33,7 @@ class CreateAccountBalanceSnapshotsAction
                 $credits = Money::toCents((string) ($movement->get($account->id)->credits ?? 0));
                 $closingCents = $openingCents + $sign * ($debits - $credits);
 
-                AccountBalanceSnapshot::query()->updateOrCreate(
+                AccountBalanceSnapshot::query()->withoutGlobalScope('whole-company')->updateOrCreate(
                     ['chart_of_account_id' => $account->id, 'accounting_period_id' => $period->id],
                     [
                         'snapshot_date' => $period->end_date,

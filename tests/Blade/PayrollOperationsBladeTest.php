@@ -4,6 +4,7 @@ use Alimarchal\LaravelChartOfAccounts\Database\Seeders\AccountingDatabaseSeeder;
 use Alimarchal\LaravelChartOfAccounts\Models\AccountingPeriod;
 use Alimarchal\LaravelChartOfAccounts\Models\ContributionScheme;
 use Alimarchal\LaravelChartOfAccounts\Models\Employee;
+use Alimarchal\LaravelChartOfAccounts\Models\LeaveType;
 use Alimarchal\LaravelChartOfAccounts\Models\Loan;
 use Alimarchal\LaravelChartOfAccounts\Models\PayrollRun;
 use Alimarchal\LaravelChartOfAccounts\Models\Payslip;
@@ -30,7 +31,7 @@ it('runs attendance, leave, loans, contributions and the bank file in Blade', fu
     $this->get('/accounting/payroll/employees')->assertSee('Contributions');
     $this->post('/accounting/payroll/leave-types', ['code' => 'ANN', 'name' => 'Annual leave', 'is_paid' => 1, 'annual_days' => 20])->assertRedirect()->assertSessionHas('success');
     $this->get('/accounting/payroll/leaves')->assertOk()->assertSee('Annual leave')->assertSee('Record leave');
-    $this->post('/accounting/payroll/leaves', ['employee_id' => $employee->id, 'leave_type_id' => 1, 'from_date' => $month->toDateString(), 'to_date' => $month->copy()->addDays(2)->toDateString()])->assertRedirect()->assertSessionHas('success');
+    $this->post('/accounting/payroll/leaves', ['employee_id' => $employee->id, 'leave_type_id' => LeaveType::query()->value('id'), 'from_date' => $month->toDateString(), 'to_date' => $month->copy()->addDays(2)->toDateString()])->assertRedirect()->assertSessionHas('success');
     $this->get('/accounting/payroll/leaves')->assertSee('Amina Khan')->assertSee('17');
 
     $this->post('/accounting/payroll/attendance', ['month' => $month->toDateString(), 'rows' => [['employee_id' => $employee->id, 'absent_days' => 1, 'overtime_hours' => 8]]])->assertRedirect()->assertSessionHas('success');

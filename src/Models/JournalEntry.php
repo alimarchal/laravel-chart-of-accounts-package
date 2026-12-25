@@ -329,6 +329,6 @@ class JournalEntry extends AccountingModel
             }
 
             return $entry->fresh();
-        });
+        }, 3);
     }
 }

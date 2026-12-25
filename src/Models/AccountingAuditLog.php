@@ -2,6 +2,7 @@
 
 namespace Alimarchal\LaravelChartOfAccounts\Models;
 
+use Alimarchal\LaravelChartOfAccounts\Support\CurrentBranch;
 use Alimarchal\LaravelChartOfAccounts\Support\CurrentCompany;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
@@ -11,6 +12,12 @@ use Illuminate\Support\Facades\Auth;
 class AccountingAuditLog extends Model
 {
     public $timestamps = false;
+
+    /** Setup every branch works with. */
+    private const SHARED_TABLES = ['accounting_account_types', 'accounting_chart_of_accounts', 'accounting_cost_centers', 'accounting_currencies', 'accounting_tax_codes', 'accounting_tax_rates', 'accounting_voucher_types'];
+
+    /** Tables with a branch_id (the models that use HasBranch). */
+    private const BRANCH_TABLES = ['accounting_bank_accounts', 'accounting_employees', 'accounting_fixed_assets', 'accounting_journal_entries', 'accounting_parties', 'accounting_party_documents', 'accounting_party_payments', 'accounting_warehouses'];
 
     protected $table = 'accounting_audit_logs';
 
@@ -38,6 +45,40 @@ class AccountingAuditLog extends Model
             $query->where(fn (Builder $query) => $query
                 ->where($query->qualifyColumn('company_id'), CurrentCompany::currentId())
                 ->orWhereNull($query->qualifyColumn('company_id')));
+        });
+
+        static::addGlobalScope('branch', function (Builder $query): void {
+            $branches = CurrentBranch::accessibleIds();
+
+            if ($branches !== null) {
+                self::limitToBranches($query, $branches);
+            }
+        });
+    }
+
+    /**
+     * The audit rows hold the full values of the record, so a user who works in some branches only sees those of the records of these
+     * branches and of the setup every branch shares. Anything else (records of no branch, period totals …) is left out.
+     *
+     * @param  Builder<static>  $query
+     * @param  array<int, int>  $branches
+     */
+    private static function limitToBranches(Builder $query, array $branches): void
+    {
+        $table = $query->qualifyColumn('table_name');
+        $record = $query->qualifyColumn('record_id');
+
+        $query->where(function (Builder $query) use ($table, $record, $branches): void {
+            $query->whereIn($table, self::SHARED_TABLES)
+                ->orWhere(fn (Builder $query) => $query->where($table, 'accounting_branches')->whereIn($record, $branches))
+                ->orWhere(fn (Builder $query) => $query->where($table, 'accounting_journal_entry_lines')->whereIn($record, fn ($lines) => $lines
+                    ->select('line.id')->from('accounting_journal_entry_lines as line')
+                    ->join('accounting_journal_entries as entry', 'entry.id', '=', 'line.journal_entry_id')
+                    ->whereIn('entry.branch_id', $branches)));
+
+            foreach (self::BRANCH_TABLES as $name) {
+                $query->orWhere(fn (Builder $query) => $query->where($table, $name)->whereIn($record, fn ($records) => $records->select('id')->from($name)->whereIn('branch_id', $branches)));
+            }
         });
     }
 

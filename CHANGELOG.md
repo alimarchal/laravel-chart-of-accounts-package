@@ -4,6 +4,10 @@ All notable changes to `laravel-chart-of-accounts` will be documented in this fi
 
 ## [Unreleased]
 
+## [3.10.0] - 2026-12-25
+
+Upgrade: run `php artisan migrate`, then `php artisan accounting:sync-database-objects`.
+
 ### Added
 - Fixed assets: undo a booked depreciation month (`FixedAssetService::undoDepreciation`, `POST fixed-assets/depreciation/undo` with `month=YYYY-MM`): the month's entry is reversed and its register rows removed, latest month first, so the register and the ledger stay in step and the month can be booked again (#233).
 - Double entry is enforced by the database too, on SQLite, MySQL, MariaDB and PostgreSQL: an entry cannot become posted unless it has two lines and its debits equal its credits (in its currency and in the base currency), and every line must have exactly one side greater than zero (PostgreSQL already had that as a CHECK constraint). Run `php artisan accounting:sync-database-objects` on an install that is already migrated to get the new triggers. CI now also runs MySQL 8.4, MariaDB 10.11 and PostgreSQL 18 and 19.
@@ -28,6 +32,19 @@ All notable changes to `laravel-chart-of-accounts` will be documented in this fi
 - A party's receivable/payable account cannot change once it has documents or payments, and an account's currency cannot change once it has journal lines (#227).
 - Voiding an invoice, bill or payment records `voided_on` (new migration); ageing, open items, statements and the sub-ledger reconciliation treat it as posted for dates before the void, so past reports still agree with the general ledger (#225).
 - The working branch is applied to the sub-ledger ageing (and so the dashboard), to queued background exports (the branch is stored with the export) and to the budget-against-actual report; inside a branch an allocation counts only when its payment and document are both in that branch (#222).
+- Two postings at the same time no longer deadlock (PostgreSQL, MySQL, MariaDB) or collide on `acct_je_chain_unique` (MySQL, MariaDB): the end of the ledger hash chain is kept on a row of its own (new migration: `accounting_document_sequences.head_hash`) and the company row is no longer locked.
+- Creating and posting an entry in one call, editing, reversing and approving retry a deadlock (three attempts) as posting a draft already did: the retry of the inner posting transaction never ran inside an outer one.
+- Year-end close locks the period before it reads the balances: an entry posted at that moment could stay outside the closing entry of a closed year.
+- Income statement API: `totals.revenue` and `totals.expenses` follow the account type, so a contra account (discounts, concessions) reduces its own side instead of inflating both.
+- Periods: a user who works in some branches only can no longer close a period that holds drafts of another branch, move the dates of a period that holds its entries, or reopen a closed year without its closing entry being reversed (now refused).
+- Balance snapshots of periods that were closed before an earlier one are rebuilt when that earlier period closes, so they agree with the ledger again.
+- Audit log: a user who works in some branches only sees the trail of the records of these branches and of the shared setup, not the values of other branches.
+- Balance snapshots (screens and API) are the balances of the whole company: a user who works in some branches only no longer sees them.
+- Reconciliations, bank statements and their lines follow the branch of their bank account: a user who works in some branches only no longer sees or changes those of another branch.
+- Branches: `accounting.branches.require_assignment` (`ACCOUNTING_BRANCHES_REQUIRE_ASSIGNMENT`, off by default): a user with no branch assigned works in none instead of all, so revoking someone's last branch does not give them every branch.
+- Journal list, dashboard and financial statements: new indexes on company (and branch) with the entry date, and date filters that can use them on MySQL and MariaDB (new migration). With 200,000 entries a page of the list no longer sorts the whole journal.
+- Trial balance of a period or of a branch: the movements are summed from the entries in range instead of joining the chart to every line ever posted (one month out of 200,000 entries: 4.6 s down to 0.1 s on MariaDB 10.11).
+- Merging two accounts posts one transfer for each branch (and for the head office), so every branch keeps its own balance; a user who works in some branches only is refused instead of merging part of the account.
 
 ## [3.0.0] - 2026-11-09
 
